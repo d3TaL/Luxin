@@ -195,8 +195,13 @@ static jstring motionUpdate(
              s.fallback_tried,s.fallback_ms,s.fallback_ok,s.fallback_inliers,s.fallback_matches,s.fallback_scale,stats.recovery_ms);
         if (stats.requested) LOGI("BigMapMotion stage=abs_request tsNs=%lld chainEpoch=%llu",(long long)timestamp_ns,(unsigned long long)stats.epoch);
         if (std::string(stats.absolute)!="none") {
-            LOGI("BigMapMotion stage=abs_result tsNs=%lld outcome=%s absReason=%s jumpPx=%.6f conflicts=%u chainEpoch=%llu",
-                 (long long)timestamp_ns,stats.absolute,stats.abs_reason,stats.jump_3120,stats.abs_conflicts,(unsigned long long)stats.epoch);
+            LOGI("BigMapMotion stage=abs_result tsNs=%lld outcome=%s absReason=%s mode=%s jumpPx=%.6f conflicts=%u chainEpoch=%llu "
+                 "features=%.1f match=%.1f validate=%.1f keypoints=%d searchMs=%.1f",
+                 (long long)timestamp_ns,stats.absolute,stats.abs_reason,stats.abs_mode,stats.jump_3120,
+                 stats.abs_conflicts,(unsigned long long)stats.epoch,
+                 stats.abs_registration.features_ms,stats.abs_registration.matching_ms,
+                 stats.abs_registration.validation_ms,stats.abs_registration.query_features,
+                 stats.abs_search_ms);
             const std::string outcome(stats.absolute);
             if (outcome=="initial" || outcome=="blend_small" || outcome=="blend_three")
                 LOGI("BigMapMotion stage=abs_apply tsNs=%lld outcome=%s recovery_ms=%.3f",(long long)timestamp_ns,stats.absolute,stats.recovery_ms);

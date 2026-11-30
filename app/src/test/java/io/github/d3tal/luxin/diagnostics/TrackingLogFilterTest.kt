@@ -25,6 +25,9 @@ class TrackingLogFilterTest {
         val draw = "BigMap stage=draw clock=monotonic ageAtDrawMs=125.5 ageAtDrawP95Ms=190 dtMs=120 extrapolated=true sample=last_draw predictedDraws=30 invalidAgeDraws=2"
         assertTrue(TrackingLogFilter.sanitize(capture(draw),pid)!!.endsWith(draw))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result outcome=discarded absReason=bridge_failed"), pid)!!.endsWith("absReason=bridge_failed"))
+        val absTimings = "BigMapMotion stage=abs_result tsNs=815123456789 outcome=initial absReason=continuous mode=found " +
+            "jumpPx=0.000000 conflicts=0 chainEpoch=7 features=120.5 match=3400.2 validate=15.1 keypoints=4321 searchMs=3535.8"
+        assertTrue(TrackingLogFilter.sanitize(native(absTimings), pid)!!.endsWith(absTimings))
         for (stage in listOf("abs_request", "abs_result", "abs_apply", "abs_conflict", "lost"))
             assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=$stage outcome=suspect jumpPx=150 conflicts=1"), pid)!!.contains("stage=$stage"))
         val control = "BigMapMotion stage=control roi=0 outcome=unverifiable screenFixed=0 coverage=1 " +

@@ -549,6 +549,11 @@ struct BigMapMotionSession::State {
     std::array<ControlBase, 2> control_base{};
     std::optional<Snapshot> snapshot;
     std::string bound_space; // survives a tracking rebase, never a capture/context reset
+    struct WorkerStats {
+        BigMapRegistrationStats reg{};
+        double search_ms = -1;
+    };
+    std::shared_ptr<WorkerStats> worker_stats;
     std::future<BigMapGeometry> worker;
     bool debug_points = false;
 
@@ -610,7 +615,7 @@ struct BigMapMotionSession::State {
     }
     void request(const cv::Mat &frame, const cv::Mat &gray, const Refs &refs, int64_t ts, bool connected,
                  BigMapMotionStats &out, bool rgba) {
-        if (worker.valid() || !launch || refs.empty())
+        if (worker.valid() || refs.empty())
             return;
         const bool slow = out.step.ok && maxTravel(out.step.work, gray.size()) <= kSlow;
         const int64_t age = ts - e.request_ts;
@@ -628,11 +633,28 @@ struct BigMapMotionSession::State {
             owned = frame.clone();
         e.request_ts = ts;
         e.urgent = false;
-        worker = launch(std::move(owned), refs, ts * 1e-9);
+        if (launch) {
+            worker_stats.reset();
+            worker = launch(std::move(owned), refs, ts * 1e-9);
+        } else {
+            auto stats = std::make_shared<WorkerStats>();
+            worker_stats = stats;
+            worker = std::async(std::launch::async, [owned = std::move(owned), refs, t = ts * 1e-9, stats] {
+#ifdef __linux__
+                setpriority(PRIO_PROCESS, 0, 10); // current worker thread, best effort
+#endif
+                const auto start = Clock::now();
+                auto geometry = registerBigMap(owned, refs, t, &stats->reg);
+                stats->search_ms = elapsed(start);
+                return geometry;
+            });
+        }
         if (worker.valid()) {
             snapshot = Snapshot{epoch, ts, gray, connected, bool(e.applied),
                                 e.applied && connected ? std::optional<Pose>(e.chain * *e.applied) : std::nullopt};
             out.requested = true;
+        } else {
+            worker_stats.reset();
         }
     }
     double jump(const Pose &from, const Pose &to) const {
@@ -676,6 +698,8 @@ struct BigMapMotionSession::State {
             return;
         auto snap = std::move(snapshot);
         snapshot.reset();
+        auto ws = std::move(worker_stats);
+        worker_stats.reset();
         BigMapGeometry a;
         try {
             a = worker.get();
@@ -684,6 +708,12 @@ struct BigMapMotionSession::State {
             out.abs_reason = "search_failed";
             return;
         }
+        if (ws) {
+            out.abs_registration = ws->reg;
+            out.abs_search_ms = ws->search_ms;
+        }
+        out.abs_mode = a.mode == "found" ? "found" : a.mode == "ambiguous" ? "ambiguous" :
+                       a.mode == "rejected" ? "rejected" : "none";
         out.absolute = "discarded";
         if (!snap) { out.abs_reason = "epoch_mismatch"; return; }
         if (a.mode != "found") { out.abs_reason = "not_found"; return; }
@@ -896,14 +926,7 @@ struct BigMapMotionSession::State {
 };
 
 BigMapMotionSession::BigMapMotionSession(Launch launch) : state_(std::make_unique<State>()) {
-    state_->launch = launch ? std::move(launch) : Launch([](cv::Mat frame, Refs refs, double ts) {
-        return std::async(std::launch::async, [frame = std::move(frame), refs = std::move(refs), ts] {
-#ifdef __linux__
-            setpriority(PRIO_PROCESS, 0, 10); // current worker thread, best effort
-#endif
-            return registerBigMap(frame, refs, ts);
-        });
-    });
+    state_->launch = std::move(launch);
 }
 BigMapMotionSession::~BigMapMotionSession() = default;
 void BigMapMotionSession::reset() {

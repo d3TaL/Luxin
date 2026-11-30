@@ -31,7 +31,7 @@ internal object TrackingLogFilter {
         "lkMs", "ransacMs", "totalMs", "pathSinceAbs", "zoomSinceAbs", "absAgeS", "bridge", "chainEpoch",
         "hidden", "jumpPx", "conflicts", "screenFixed", "coverage", "warpedResidual", "fixedResidual", "warpedFrac", "fixedFrac",
         "staticLatchFrames", "staticReleaseFrames", "fallback_tried", "fallback_ms", "fallback_ok", "fallback_inliers",
-        "fallback_matches", "fallback_scale", "recovery_ms", "fallbackMs", "publishMs", "loopMs", "idleMs",
+        "fallback_matches", "fallback_scale", "recovery_ms", "fallbackMs", "publishMs", "loopMs", "idleMs", "searchMs",
         "ageAtDrawMs", "ageAtDrawP95Ms", "dtMs", "predictedDraws", "disabledDraws", "invalidAgeDraws", "noPoseDraws", "nonMotionDraws", "measuredDraws", "dampedDraws"
     )
     private val booleanKeys = setOf("visibility", "resetBigMap", "resetAll", "obsolete", "blocked", "geometry", "extrapolated")

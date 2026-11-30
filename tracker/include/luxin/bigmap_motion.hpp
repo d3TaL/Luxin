@@ -40,10 +40,12 @@ struct BigMapMotionStats {
     bool bridge = false, lost = false, overlay_hidden = false, requested = false;
     std::array<MotionControlObservation, 2> controls{};
     const char *absolute = "none";
-    const char *abs_reason = "none", *lost_reason = "none";
+    const char *abs_reason = "none", *lost_reason = "none", *abs_mode = "none";
     double recovery_ms = -1;
     double jump_3120 = 0, path_since_abs = 0, zoom_since_abs = 0, abs_age_s = -1;
     unsigned abs_conflicts = 0;
+    BigMapRegistrationStats abs_registration{};
+    double abs_search_ms = -1;
 };
 
 // Single serialized owner. Workers own their snapshot/refs and never touch session state.
