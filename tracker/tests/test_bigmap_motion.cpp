@@ -765,6 +765,100 @@ void workerRace(const Map &map) {
         check(s.update(map.frame(), {nullptr}, i * ms, 1).geometry.matrix.empty(), "old worker discarded");
     check(requests == 2, "worker ownership released");
 }
+void lateAbsoluteResult(const Map &map) {
+    // 1. Initial found result arriving at ~3.5 s (previously dropped by 3 s kRetain) is adopted.
+    {
+        Stub s;
+        s.feed(map.frame());
+        const Pose k_to_snap = similarity(1.4, 20, -15);
+        for (int i = 1; i <= 106; ++i) {
+            auto r = s.feed(map.frame(centered(1.0 + 0.002 * i, i * 2.0, -i * 1.0)));
+            check(s.stats.step.ok && r.geometry.matrix.empty(), "pre-lock step during 3.5 s search");
+        }
+        s.reply(k_to_snap);
+        auto r = s.feed(map.frame(centered(1.0 + 0.002 * 107, 107 * 2.0, -107 * 1.0)));
+        check(r.phase == "tracking" && std::string(s.stats.absolute) == "initial" &&
+                  std::string(s.stats.abs_reason) == "continuous",
+              "late 3.5 s absolute result adopted");
+        check(cv::norm(r.geometry.matrix, cv::Mat(s.stats.chain * k_to_snap).rowRange(0, 2), cv::NORM_INF) < 1e-8,
+              "late 3.5 s pose re-projected through chain");
+    }
+    // 2. Exact retain boundary (5 s) with >240 poses in history keeps snapshot sample in e.history.
+    {
+        Stub boundary;
+        auto a = map.frame();
+        boundary.lock(a);
+        for (int i = 0; i < 120 && !boundary.stats.requested; ++i)
+            boundary.feed(a, 20 * ms);
+        check(boundary.stats.requested, "boundary refresh requested");
+        const int64_t snap_ts = boundary.time;
+        const Pose snap_chain = boundary.stats.chain;
+        for (int i = 1; i <= 249; ++i) {
+            boundary.feed(map.frame(centered(1, i * 0.5, 0)), 20 * ms);
+            check(boundary.stats.step.ok, "boundary pan step");
+        }
+        boundary.reply(snap_chain * similarity(1, 2, 0));
+        auto r = boundary.feed(map.frame(centered(1, 250 * 0.5, 0)), 20 * ms);
+        check(boundary.time - snap_ts == 5000 * ms, "exact 5 s retain boundary");
+        check(r.phase == "tracking" && std::string(boundary.stats.absolute) == "blend_small" &&
+                  std::string(boundary.stats.abs_reason) == "continuous",
+              "snapshot sample remains in history at retain boundary");
+    }
+    // 3. Suspicious large jump at ~3.5 s still requires independent confirmation.
+    {
+        Stub suspect;
+        auto a = map.frame();
+        suspect.lock(a);
+        for (int i = 0; i < 80 && !suspect.stats.requested; ++i)
+            suspect.feed(a);
+        check(suspect.stats.requested, "suspect refresh requested");
+        for (int i = 0; i < 106; ++i)
+            suspect.feed(a);
+        suspect.reply(centered(1, 95, 0));
+        auto held = suspect.feed(a);
+        check(held.phase == "tracking" && std::string(suspect.stats.absolute) == "suspect" &&
+                  std::string(suspect.stats.abs_reason) == "continuous" &&
+                  held.geometry.matrix.at<double>(0, 2) == 0,
+              "late suspicious jump held pending confirmation");
+        for (int i = 0; i < 80 && !suspect.stats.requested; ++i)
+            suspect.feed(a);
+        check(suspect.stats.requested, "independent confirmation requested");
+        suspect.reply(centered(1, 96, 0));
+        suspect.feed(a);
+        suspect.feed(a);
+        auto confirmed = suspect.feed(a);
+        check(std::abs(confirmed.geometry.matrix.at<double>(0, 2) - 96) < 1e-8,
+              "late suspicious jump confirmed by second result");
+    }
+    // 4. Result arriving beyond the new 5 s limit is rejected with retain_expired.
+    {
+        Stub expired;
+        auto a = map.frame();
+        expired.feed(a);
+        for (int i = 0; i < 151; ++i)
+            expired.feed(a);
+        expired.reply(Pose::eye());
+        auto dropped = expired.feed(a);
+        check(dropped.geometry.matrix.empty() && std::string(expired.stats.absolute) == "discarded" &&
+                  std::string(expired.stats.abs_reason) == "retain_expired",
+              "initial result beyond 5 s rejected with retain_expired");
+        check(expired.stats.requested && expired.requests == 2, "expired search schedules retry");
+
+        Stub refresh_expired;
+        refresh_expired.lock(a);
+        for (int i = 0; i < 80 && !refresh_expired.stats.requested; ++i)
+            refresh_expired.feed(a);
+        check(refresh_expired.stats.requested, "refresh_expired request");
+        for (int i = 0; i < 151; ++i)
+            refresh_expired.feed(a);
+        refresh_expired.reply(centered(1, 10, 0));
+        auto kept = refresh_expired.feed(a);
+        check(kept.phase == "tracking" && std::string(refresh_expired.stats.absolute) == "discarded" &&
+                  std::string(refresh_expired.stats.abs_reason) == "retain_expired" &&
+                  kept.geometry.matrix.at<double>(0, 2) == 0,
+              "refresh result beyond 5 s rejected without moving pose");
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -812,6 +906,7 @@ int main(int argc, char **argv) try {
     motionDebugPoints(map);
     delayedPose(map);
     workerRace(map);
+    lateAbsoluteResult(map);
     std::cout << "all-series max step corner (work px)=" << worst << '\n';
     std::cout << "PASS: " << checks << " checks\n";
     return 0;

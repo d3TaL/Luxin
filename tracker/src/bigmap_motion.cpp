@@ -437,7 +437,7 @@ Pose changeUnits(Pose p, double x, double y) {
     return p;
 }
 constexpr int64_t ms = 1000000;
-constexpr int64_t kBridge = 600 * ms, kRetain = 3000 * ms, kHistory = 4000 * ms;
+constexpr int64_t kBridge = 600 * ms, kHistory = 5000 * ms, kRetain = kHistory;
 constexpr int kFailures = 8;
 constexpr int64_t kRefresh = 2000 * ms, kRetry = 1500 * ms, kIndependent = 1000 * ms;
 constexpr double kSlow = 1, kPathBudget = 2400, kZoomBudget = 3;
@@ -481,8 +481,8 @@ struct Epoch {
         good_ts = ts;
         good = gray;
         history.push_back({ts, chain, path, zoom});
-        // 4s even at 240Hz, and at least 240 poses at slower normal capture rates.
-        while (history.size() > 1024 || (history.size() > 240 && ts - history.front().ts > kHistory))
+        // >=5s even at 240Hz, and at least 240 poses at slower normal capture rates.
+        while (history.size() > 2048 || (history.size() > 240 && ts - history.front().ts > kHistory))
             history.pop_front();
     }
 };
