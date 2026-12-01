@@ -4,11 +4,9 @@
 
 #include "luxin/bigmap_session.hpp"
 #include <array>
-#include <cassert>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
-#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -17,7 +15,7 @@
 
 using namespace luxin;
 
-// Stays active under NDEBUG (Release builds), unlike assert(); used by the motion-tolerance tests.
+// Stays active under NDEBUG (Release builds), unlike assert(); used across all tests below.
 #define REQUIRE(condition) do { \
     if (!(condition)) { \
         std::cerr << __func__ << ':' << __LINE__ << ": " #condition "\n"; \
@@ -28,7 +26,7 @@ using namespace luxin;
 namespace luxin {
 struct BigMapSessionTestAccess {
     static void awaitRefresh(BigMapSession& session) {
-        assert(session.renewal_.valid());
+        REQUIRE(session.renewal_.valid());
         if (session.renewal_.wait_for(std::chrono::seconds(30)) != std::future_status::ready) std::abort();
     }
 };
@@ -72,28 +70,28 @@ BigMapGeometry controlledRefresh(const cv::Mat& frame, const std::vector<std::sh
 BigMapSessionResult acquireSettled(BigMapSession& session, const cv::Mat& frame,
     const std::vector<std::shared_ptr<LayerReference>>& refs, double timestamp) {
     auto first = session.update(frame, refs, timestamp - 0.5);
-    assert(!first.absolute_attempted && first.geometry.matrix.empty());
+    REQUIRE(!first.absolute_attempted && first.geometry.matrix.empty());
     auto second = session.update(frame, refs, timestamp - 0.25);
-    assert(!second.absolute_attempted && second.geometry.matrix.empty());
+    REQUIRE(!second.absolute_attempted && second.geometry.matrix.empty());
     auto result = session.update(frame, refs, timestamp);
-    assert(result.absolute_attempted && result.geometry.matrix.empty());
-    assert(result.acquisition_still_seconds >= 0.5);
+    REQUIRE(result.absolute_attempted && result.geometry.matrix.empty());
+    REQUIRE(result.acquisition_still_seconds >= 0.5);
     return result;
 }
 
 void assertFollowAccepted(const BigMapFollowStats& follow, cv::Size working_size) {
-    assert(follow.geometry_accepted);
-    assert(std::string(follow.outcome) == "accepted");
-    assert(follow.matches >= 24);
-    assert(follow.inliers >= 24 && follow.inliers <= follow.matches);
-    assert(follow.grid_cells >= 4);
-    assert(follow.inlier_ratio >= 0.65);
-    assert(follow.mean_error_px >= 0.0 && follow.mean_error_px <= 0.8);
-    assert(follow.scale >= 0.7 && follow.scale <= 1.4);
-    assert(std::abs(follow.angle_degrees) <= 1.0);
-    assert(follow.hull_fraction >= 0.015);
-    assert(follow.overlap_fraction >= 0.20);
-    assert(follow.changed_fraction <= 0.025);
+    REQUIRE(follow.geometry_accepted);
+    REQUIRE(std::string(follow.outcome) == "accepted");
+    REQUIRE(follow.matches >= 24);
+    REQUIRE(follow.inliers >= 24 && follow.inliers <= follow.matches);
+    REQUIRE(follow.grid_cells >= 4);
+    REQUIRE(follow.inlier_ratio >= 0.65);
+    REQUIRE(follow.mean_error_px >= 0.0 && follow.mean_error_px <= 0.8);
+    REQUIRE(follow.scale >= 0.7 && follow.scale <= 1.4);
+    REQUIRE(std::abs(follow.angle_degrees) <= 1.0);
+    REQUIRE(follow.hull_fraction >= 0.015);
+    REQUIRE(follow.overlap_fraction >= 0.20);
+    REQUIRE(follow.changed_fraction <= 0.025);
 }
 
 void testSeamlessRenewal(const cv::Mat& frame, const std::shared_ptr<LayerReference>& ref) {
@@ -107,8 +105,8 @@ void testSeamlessRenewal(const cv::Mat& frame, const std::shared_ptr<LayerRefere
     double source = -1;
     for (double t = 2; t <= 32; t += 0.5) {
         auto r = session.update(frame, {ref}, t);
-        assert(r.phase == "tracking" && r.geometry.timestamp_seconds == t && !r.absolute_attempted);
-        assert(equivalentBigMapGeometry(first.geometry, r.geometry));
+        REQUIRE(r.phase == "tracking" && r.geometry.timestamp_seconds == t && !r.absolute_attempted);
+        REQUIRE(equivalentBigMapGeometry(first.geometry, r.geometry));
         if (std::string(r.refresh) == "started") {
             b.waitFor(b.entered, ++starts);
             source = t;
@@ -119,11 +117,11 @@ void testSeamlessRenewal(const cv::Mat& frame, const std::shared_ptr<LayerRefere
         }
         if (std::string(r.refresh) == "adopted") {
             ++adoptions;
-            assert(session.snapshot().geometry.timestamp_seconds == source); // not adoption time
+            REQUIRE(session.snapshot().geometry.timestamp_seconds == source); // not adoption time
         }
     }
     b.release(100); // the last search may be in flight at destruction
-    assert(adoptions >= 4);
+    REQUIRE(adoptions >= 4);
 }
 
 void testLateRenewal(const cv::Mat& frame, const std::shared_ptr<LayerReference>& ref, bool pause) {
@@ -132,17 +130,17 @@ void testLateRenewal(const cv::Mat& frame, const std::shared_ptr<LayerReference>
     BigMapSession session(controlledRefresh);
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
-    assert(std::string(session.update(frame, {ref}, 7.0).refresh) == "started");
+    REQUIRE(std::string(session.update(frame, {ref}, 7.0).refresh) == "started");
     b.waitFor(b.entered, 1);
     double t = pause ? 7.15 : 11.01;
     if (pause) session.reset(); // hide/show before completion; no frame-size change
     auto hidden = session.update(frame, {ref}, t);
-    assert(hidden.geometry.matrix.empty() && !hidden.absolute_attempted && hidden.anchor_expired == !pause);
+    REQUIRE(hidden.geometry.matrix.empty() && !hidden.absolute_attempted && hidden.anchor_expired == !pause);
     b.release(1);
     BigMapSessionTestAccess::awaitRefresh(session);
     for (int i = 1; i <= 3; ++i) {
         auto after = session.update(frame, {ref}, t + i * 0.1);
-        assert(after.geometry.matrix.empty() && !after.absolute_attempted && std::string(after.refresh) != "adopted");
+        REQUIRE(after.geometry.matrix.empty() && !after.absolute_attempted && std::string(after.refresh) != "adopted");
     }
 }
 
@@ -157,14 +155,14 @@ void testConflictingRenewal(const cv::Mat& frame, const std::shared_ptr<LayerRef
     for (auto* im : {&base, &pan}) (*im)(cv::Rect(1010, 0, 550, 720)).setTo(30);
     acquireSettled(session, base, {ref}, 1.0);
     session.update(base, {ref}, 1.5);
-    assert(std::string(session.update(base, {ref}, 7.0).refresh) == "started");
+    REQUIRE(std::string(session.update(base, {ref}, 7.0).refresh) == "started");
     b.release(1);
     BigMapSessionTestAccess::awaitRefresh(session);
     auto r = session.update(pan, {ref}, 7.25, nullptr, nullptr, true);
-    assert(std::string(r.follow.outcome) == "accepted" && r.movement_px > 0.6);
-    assert(std::string(r.refresh) == "conflict" && !r.measured_motion && r.geometry.matrix.empty());
-    assert(r.follow.debug_points.empty());
-    assert(r.phase == "acquiring" && session.snapshot().geometry.matrix.empty());
+    REQUIRE(std::string(r.follow.outcome) == "accepted" && r.movement_px > 0.6);
+    REQUIRE(std::string(r.refresh) == "conflict" && !r.measured_motion && r.geometry.matrix.empty());
+    REQUIRE(r.follow.debug_points.empty());
+    REQUIRE(r.phase == "acquiring" && session.snapshot().geometry.matrix.empty());
 }
 
 void testNoRefreshAtCutoff(const cv::Mat& frame, const std::shared_ptr<LayerReference>& ref) {
@@ -172,9 +170,9 @@ void testNoRefreshAtCutoff(const cv::Mat& frame, const std::shared_ptr<LayerRefe
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
     auto last = session.update(frame, {ref}, 11.0);
-    assert(last.phase == "tracking" && std::string(last.refresh) == "none");
+    REQUIRE(last.phase == "tracking" && std::string(last.refresh) == "none");
     auto expired = session.update(frame, {ref}, 11.1);
-    assert(expired.anchor_expired && expired.geometry.matrix.empty());
+    REQUIRE(expired.anchor_expired && expired.geometry.matrix.empty());
 }
 
 void testRenewalDuringStopStart(const cv::Mat& frame, const std::shared_ptr<LayerReference>& ref) {
@@ -183,7 +181,7 @@ void testRenewalDuringStopStart(const cv::Mat& frame, const std::shared_ptr<Laye
     auto old = std::make_unique<BigMapSession>(controlledRefresh);
     acquireSettled(*old, frame, {ref}, 1.0);
     old->update(frame, {ref}, 1.5);
-    assert(std::string(old->update(frame, {ref}, 7.0).refresh) == "started");
+    REQUIRE(std::string(old->update(frame, {ref}, 7.0).refresh) == "started");
     b.waitFor(b.entered, 1);
     old->reset();
     auto closing = std::async(std::launch::async, [owner = std::move(old)]() mutable { owner.reset(); });
@@ -191,10 +189,10 @@ void testRenewalDuringStopStart(const cv::Mat& frame, const std::shared_ptr<Laye
     acquireSettled(next, frame, {ref}, 7.8);
     next.update(frame, {ref}, 8.3);
     auto checked = next.update(frame, {ref}, 14.0);
-    assert(checked.phase == "tracking" && std::string(checked.refresh) == "none"); // no queued worker
+    REQUIRE(checked.phase == "tracking" && std::string(checked.refresh) == "none"); // no queued worker
     b.release(1);
     closing.get();
-    assert(next.snapshot().geometry.timestamp_seconds == 7.8); // late worker never changed new owner
+    REQUIRE(next.snapshot().geometry.timestamp_seconds == 7.8); // late worker never changed new owner
 }
 
 void testMeasuredPanAndPoints(const cv::Mat& map, const std::shared_ptr<LayerReference>& ref) {
@@ -210,15 +208,15 @@ void testMeasuredPanAndPoints(const cv::Mat& map, const std::shared_ptr<LayerRef
     acquireSettled(session, base, {ref}, 1.0);
     session.update(base, {ref}, 1.2);
     auto stable = session.update(base, {ref}, 1.4);
-    assert(stable.phase == "tracking" && stable.follow.debug_points.empty());
+    REQUIRE(stable.phase == "tracking" && stable.follow.debug_points.empty());
     auto moved = session.update(pan, {ref}, 1.6, nullptr, nullptr, true);
-    assert(std::string(moved.follow.outcome) == "accepted" && moved.phase == "moving" && moved.measured_motion);
-    assert(moved.geometry.timestamp_seconds == 1.6 && !moved.geometry.matrix.empty());
-    assert(std::abs(moved.geometry.matrix.at<double>(0, 2) - stable.geometry.matrix.at<double>(0, 2) - 4) < 1.0);
-    assert(!moved.follow.debug_points.empty() && moved.follow.debug_points.size() <= 48);
-    for (auto p : moved.follow.debug_points) assert(p.x >= 0 && p.y >= 0 && p.x < pan.cols && p.y < pan.rows);
+    REQUIRE(std::string(moved.follow.outcome) == "accepted" && moved.phase == "moving" && moved.measured_motion);
+    REQUIRE(moved.geometry.timestamp_seconds == 1.6 && !moved.geometry.matrix.empty());
+    REQUIRE(std::abs(moved.geometry.matrix.at<double>(0, 2) - stable.geometry.matrix.at<double>(0, 2) - 4) < 1.0);
+    REQUIRE(!moved.follow.debug_points.empty() && moved.follow.debug_points.size() <= 48);
+    for (auto p : moved.follow.debug_points) REQUIRE(p.x >= 0 && p.y >= 0 && p.x < pan.cols && p.y < pan.rows);
     auto lost = session.update(cv::Mat::zeros(map.size(), map.type()), {ref}, 1.8, nullptr, nullptr, true);
-    assert(!lost.measured_motion && lost.geometry.matrix.empty() && lost.follow.debug_points.empty());
+    REQUIRE(!lost.measured_motion && lost.geometry.matrix.empty() && lost.follow.debug_points.empty());
 }
 
 // ---- Motion tolerance (experimental stage 1) -------------------------------------------------------
@@ -444,16 +442,16 @@ void testAnchorStabilityAcrossMinorShift(const cv::Mat& frame,
     const std::shared_ptr<LayerReference>& ref) {
     BigMapSession session;
     auto candidate = acquireSettled(session, frame, {ref}, 1.0);
-    assert(candidate.phase == "confirming");
-    assert(candidate.absolute_attempted);
+    REQUIRE(candidate.phase == "confirming");
+    REQUIRE(candidate.absolute_attempted);
 
     // Two clean follow frames -> tracking, geometry published.
     auto accepted = session.update(frame, {ref}, 1.5);
-    assert(!accepted.absolute_attempted);
+    REQUIRE(!accepted.absolute_attempted);
     auto stable = session.update(frame, {ref}, 2.0);
-    assert(stable.phase == "tracking");
-    assert(stable.geometry.mode == "found");
-    assert(!stable.absolute_attempted);
+    REQUIRE(stable.phase == "tracking");
+    REQUIRE(stable.geometry.mode == "found");
+    REQUIRE(!stable.absolute_attempted);
 
     // Small shift: movement > 0 but <= 0.6, no appearance failure -> follow success,
     // anchor stays, phase moving/confirming but geometry_anchor_ NOT destroyed.
@@ -461,20 +459,20 @@ void testAnchorStabilityAcrossMinorShift(const cv::Mat& frame,
     cv::Mat shift = (cv::Mat_<double>(2, 3) << 1, 0, 3, 0, 1, 2);
     cv::warpAffine(frame, shifted, shift, frame.size());
     auto moved = session.update(shifted, {ref}, 2.5);
-    assert(!moved.absolute_attempted);
+    REQUIRE(!moved.absolute_attempted);
     // Follow succeeded against track_anchor; geometry_anchor_ still valid.
-    assert(moved.geometry.matrix.empty() || moved.geometry.mode == "found");
+    REQUIRE(moved.geometry.matrix.empty() || moved.geometry.mode == "found");
 
     // Second shifted frame: anchor should still compose geometry against same reference.
     auto moved2 = session.update(shifted, {ref}, 3.0);
-    assert(!moved2.absolute_attempted);
+    REQUIRE(!moved2.absolute_attempted);
     // Anchor not destroyed: geometry exists (found) or confirming but not reset.
-    assert(moved2.geometry.matrix.empty() || moved2.geometry.mode == "found");
+    REQUIRE(moved2.geometry.matrix.empty() || moved2.geometry.mode == "found");
 
     // Return to original frame: anchor should recover tracking without absolute re-search.
     auto back = session.update(frame, {ref}, 3.5);
-    assert(!back.absolute_attempted);
-    assert(back.geometry.mode == "found" || back.geometry.matrix.empty());
+    REQUIRE(!back.absolute_attempted);
+    REQUIRE(back.geometry.mode == "found" || back.geometry.matrix.empty());
 }
 
 // Stage-2: not_ok_counter threshold; single transient failure keeps anchor.
@@ -483,25 +481,25 @@ void testTransientFailureKeepsAnchor(const cv::Mat& frame,
     BigMapSession session;
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
-    assert(session.update(frame, {ref}, 2.0).geometry.mode == "found");
+    REQUIRE(session.update(frame, {ref}, 2.0).geometry.mode == "found");
 
     // One appearance failure: anchor survives privately, but no current geometry is emitted.
     // Follow continues against the fixed anchor; next clean frame recovers publishing.
     cv::Mat tile_edit = frame.clone();
     tile_edit(cv::Rect(630, 360, 90, 90)).setTo(250);
     auto fail1 = session.update(tile_edit, {ref}, 3.5);
-    assert(!fail1.absolute_attempted);
-    assert(fail1.geometry.matrix.empty() && !fail1.measured_motion);
-    assert(std::string(fail1.follow.outcome) == "tile_change");
+    REQUIRE(!fail1.absolute_attempted);
+    REQUIRE(fail1.geometry.matrix.empty() && !fail1.measured_motion);
+    REQUIRE(std::string(fail1.follow.outcome) == "tile_change");
 
     // Clean frame: tracking recovers against same anchor without absolute re-search.
     auto recover1 = session.update(frame, {ref}, 4.0);
-    assert(!recover1.absolute_attempted);
-    assert(recover1.geometry.mode == "found");
+    REQUIRE(!recover1.absolute_attempted);
+    REQUIRE(recover1.geometry.mode == "found");
 
     auto recover2 = session.update(frame, {ref}, 4.5);
-    assert(!recover2.absolute_attempted);
-    assert(recover2.geometry.mode == "found");
+    REQUIRE(!recover2.absolute_attempted);
+    REQUIRE(recover2.geometry.mode == "found");
 }
 
 // Stage-2: repeated not_ok failures eventually reset anchor (MAX_NOT_OK = 3).
@@ -515,14 +513,14 @@ void testRepeatedFailureResetsAnchor(const cv::Mat& frame,
     cv::Mat blank(frame.size(), CV_8UC1, cv::Scalar(0));
     // First two failures: phase acquiring, anchor not yet destroyed.
     auto f1 = session.update(blank, {ref}, 3.0);
-    assert(!f1.absolute_attempted);
+    REQUIRE(!f1.absolute_attempted);
     auto f2 = session.update(blank, {ref}, 4.0);
-    assert(!f2.absolute_attempted);
+    REQUIRE(!f2.absolute_attempted);
     // Third failure: full reset -> next frame will reacquire absolute.
     auto f3 = session.update(blank, {ref}, 5.0);
-    assert(!f3.absolute_attempted);
-    assert(std::string(f3.reset_reason) == "follow_failed");
-    assert(f3.phase == "acquiring");
+    REQUIRE(!f3.absolute_attempted);
+    REQUIRE(std::string(f3.reset_reason) == "follow_failed");
+    REQUIRE(f3.phase == "acquiring");
 }
 
 // Stage-2: small shift + UI change does NOT reset anchor; geometry survives movement.
@@ -530,7 +528,7 @@ void testMovingMapKeepsAnchor(const cv::Mat& frame, const std::shared_ptr<LayerR
     BigMapSession session;
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
-    assert(session.update(frame, {ref}, 2.0).geometry.mode == "found");
+    REQUIRE(session.update(frame, {ref}, 2.0).geometry.mode == "found");
 
     cv::Mat shifted;
     cv::Mat motion = (cv::Mat_<double>(2, 3) << 1, 0, 8, 0, 1, 0);
@@ -538,15 +536,15 @@ void testMovingMapKeepsAnchor(const cv::Mat& frame, const std::shared_ptr<LayerR
     // Pure map shift without UI change: follow should succeed against track anchor.
 
     auto moving = session.update(shifted, {ref}, 2.5);
-    assert(!moving.absolute_attempted);
-    assert(moving.phase == "moving");
+    REQUIRE(!moving.absolute_attempted);
+    REQUIRE(moving.phase == "moving");
 
     // After motion stops: recover against same anchor without absolute re-search.
     auto stopped = session.update(shifted, {ref}, 3.0);
-    assert(!stopped.absolute_attempted);
+    REQUIRE(!stopped.absolute_attempted);
     auto stopped2 = session.update(shifted, {ref}, 3.5);
-    assert(!stopped2.absolute_attempted);
-    assert(stopped2.geometry.mode == "found");
+    REQUIRE(!stopped2.absolute_attempted);
+    REQUIRE(stopped2.geometry.mode == "found");
 }
 
 // Stage-2: geometry anchor vs layer independence (not in this scope, but placeholder).
@@ -556,12 +554,12 @@ void testAnchorIndependentOfLayer(const cv::Mat& frame,
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
     auto stable = session.update(frame, {ref}, 2.0);
-    assert(stable.geometry.mode == "found");
+    REQUIRE(stable.geometry.mode == "found");
     // geometry_anchor_ should equal original registration matrix (scale 0.45 in test fixture).
     double expectedScale = 0.45;
     double actualScale = std::hypot(stable.geometry.matrix.at<double>(0, 0),
         stable.geometry.matrix.at<double>(1, 0));
-    assert(std::abs(actualScale - expectedScale) < 0.05);
+    REQUIRE(std::abs(actualScale - expectedScale) < 0.05);
 }
 
 // Stage-2 snapshot: atomic snapshot() returns last known geometry without new computation.
@@ -571,35 +569,35 @@ void testSnapshotAtomicNoNewComputation(const cv::Mat& frame,
     acquireSettled(session, frame, {ref}, 1.0);
     session.update(frame, {ref}, 1.5);
     auto stable = session.update(frame, {ref}, 2.0);
-    assert(stable.geometry.mode == "found");
+    REQUIRE(stable.geometry.mode == "found");
 
     const int rev1 = session.snapshot_revision();
     auto snap1 = session.snapshot();
-    assert(snap1.geometry.mode == "found");
-    assert(snap1.snapshot_revision == rev1);
-    assert(snap1.snapshot_revision == session.snapshot_revision());
+    REQUIRE(snap1.geometry.mode == "found");
+    REQUIRE(snap1.snapshot_revision == rev1);
+    REQUIRE(snap1.snapshot_revision == session.snapshot_revision());
 
     // A second snapshot without any update must return the same revision and geometry.
     const int rev2 = session.snapshot_revision();
     auto snap2 = session.snapshot();
-    assert(rev2 == rev1);
-    assert(snap2.snapshot_revision == rev1);
-    assert(snap2.geometry.mode == snap1.geometry.mode);
-    assert(snap2.geometry.timestamp_seconds == snap1.geometry.timestamp_seconds);
-    assert(!snap2.geometry.matrix.empty());
+    REQUIRE(rev2 == rev1);
+    REQUIRE(snap2.snapshot_revision == rev1);
+    REQUIRE(snap2.geometry.mode == snap1.geometry.mode);
+    REQUIRE(snap2.geometry.timestamp_seconds == snap1.geometry.timestamp_seconds);
+    REQUIRE(!snap2.geometry.matrix.empty());
 
     // Snapshot must NOT trigger a new absolute attempt or reset.
-    assert(!snap2.absolute_attempted);
-    assert(std::string(snap2.reset_reason) == "none");
-    assert(std::string(snap2.follow.outcome) == "not_attempted");
+    REQUIRE(!snap2.absolute_attempted);
+    REQUIRE(std::string(snap2.reset_reason) == "none");
+    REQUIRE(std::string(snap2.follow.outcome) == "not_attempted");
 
     // After a reset, revision changes and snapshot reflects cleared state.
     session.reset();
-    assert(session.snapshot_revision() > rev1);
+    REQUIRE(session.snapshot_revision() > rev1);
     auto snap3 = session.snapshot();
-    assert(snap3.snapshot_revision > rev1);
-    assert(snap3.geometry.matrix.empty());
-    assert(std::string(snap3.phase) == "acquiring");
+    REQUIRE(snap3.snapshot_revision > rev1);
+    REQUIRE(snap3.geometry.matrix.empty());
+    REQUIRE(std::string(snap3.phase) == "acquiring");
 }
 
 } // namespace
