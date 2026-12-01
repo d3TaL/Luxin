@@ -1,7 +1,7 @@
 """Run all four vNext big-map hypotheses (H1-H4) on real frames/dumps against a reference pack.
 
 Usage:
-  python3 -I spike/run_vnext_hypotheses.py --frames DIR --pack PACK_OR_DIR --out OUT_DIR
+  python3 spike/run_vnext_hypotheses.py --frames DIR --pack PACK_OR_DIR --out OUT_DIR
       [--select 183953,184124,185915] [--labels-json labels.json] [--pq]
 """
 from __future__ import annotations
@@ -59,9 +59,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(s1)
 
     if "h2" in run_set:
+        h2_poses_json = h1_json if args.labels_json is None else None
         r2 = h2.evaluate_h2(
             frames, layers, nlist=args.nlist, nprobe=args.nprobe, topk=args.topk,
             use_pq=False, labels_json=args.labels_json,
+            poses_json=h2_poses_json, poses_variant=args.poses_variant,
         )
         s2 = h2.format_h2_summary(r2)
         common.write_json_and_summary(args.out, "h2_global_index", r2, s2)
@@ -71,6 +73,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             r2_pq = h2.evaluate_h2(
                 frames, layers, nlist=args.nlist, nprobe=args.nprobe, topk=args.topk,
                 use_pq=True, labels_json=args.labels_json,
+                poses_json=h2_poses_json, poses_variant=args.poses_variant,
             )
             s2_pq = h2.format_h2_summary(r2_pq)
             common.write_json_and_summary(args.out, "h2_global_index_pq16x8", r2_pq, s2_pq)

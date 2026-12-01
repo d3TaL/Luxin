@@ -4,8 +4,8 @@ Implements PCA, int8 quantization, optional PQ16x8, and coarse IVF k-means in pu
 (with optional faiss acceleration only if importable).
 
 Usage:
-  python3 -I spike/eval_h2_global_index.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
-      [--select 183953,184124,185915] [--nlist 256] [--nprobe 12] [--topk 4] [--pq] [--labels-json labels.json]
+  python3 spike/eval_h2_global_index.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
+      [--select 183953,184124,185915] [--nlist 256] [--nprobe 12] [--topk 4] [--pq] [--labels-json labels.json] [--poses-json out/h1_query_quality.json]
 """
 from __future__ import annotations
 
@@ -130,7 +130,8 @@ def kmeans_numpy(
         if total <= 1e-12:
             centroids[ci] = train[int(rng.integers(0, len(train)))]
         else:
-            probs = min_d2 / total
+            probs = min_d2.astype(np.float64)
+            probs /= probs.sum()
             chosen = int(rng.choice(len(train), p=probs))
             centroids[ci] = train[chosen]
         c_norm2 = float((centroids[ci] ** 2).sum())
@@ -388,15 +389,15 @@ class GlobalHoughIndex:
 
         cand_dists: List[List[Tuple[float, int]]] = [[] for _ in range(n_q)]
         if self.use_pq:
-            m_idx = np.arange(self.pq.m, dtype=np.int32)[None, None, :]
             for cid, q_indices in list_to_queries.items():
                 s, e = int(self.list_offsets[cid]), int(self.list_offsets[cid + 1])
                 if e <= s:
                     continue
                 codes = self.db_codes[s:e]  # (L, 16)
                 q_arr = np.asarray(q_indices, dtype=np.int32)
-                # lut[q_arr[:,None,None], m_idx, codes[None,:,:]] -> (Q_c, L, 16) -> sum -> (Q_c, L)
-                dmat = lut[q_arr[:, None, None], m_idx, codes[None, :, :]].sum(axis=2)
+                dmat = np.zeros((len(q_arr), e - s), dtype=np.float32)
+                for m in range(self.pq.m):
+                    dmat += lut[q_arr, m][:, codes[:, m]]
                 k_loc = min(topk, e - s)
                 top_loc = np.argpartition(dmat, k_loc - 1, axis=1)[:, :k_loc]
                 rows = np.arange(len(q_arr))[:, None]
@@ -405,18 +406,20 @@ class GlobalHoughIndex:
                     for j in range(k_loc):
                         cand_dists[int(qi)].append((float(vals[r_i, j]), s + int(top_loc[r_i, j])))
         else:
-            inv_s2 = 1.0 / (self.q_scale * self.q_scale)
-            q_i32 = q_i8.astype(np.int32)
-            q_n2 = (q_i32 ** 2).sum(axis=1)
+            inv_s2 = np.float32(1.0 / (self.q_scale * self.q_scale))
+            # For dim <= 128, dim * 127^2 = 2,064,512 < 2^24, so float32 dot products and
+            # squared norms are bit-exact with int32 while using BLAS SGEMM.
+            q_f32 = q_i8.astype(np.float32)
+            q_n2 = (q_f32 ** 2).sum(axis=1)
             for cid, q_indices in list_to_queries.items():
                 s, e = int(self.list_offsets[cid]), int(self.list_offsets[cid + 1])
                 if e <= s:
                     continue
-                db_i32 = self.db_int8[s:e].astype(np.int32)
-                db_n2 = (db_i32 ** 2).sum(axis=1)
+                db_f32 = self.db_int8[s:e].astype(np.float32)
+                db_n2 = (db_f32 ** 2).sum(axis=1)
                 q_arr = np.asarray(q_indices, dtype=np.int32)
-                dots = q_i32[q_arr] @ db_i32.T
-                dmat = (q_n2[q_arr, None] + db_n2[None, :] - 2 * dots).astype(np.float32) * inv_s2
+                dots = q_f32[q_arr] @ db_f32.T
+                dmat = np.maximum(0.0, q_n2[q_arr, None] + db_n2[None, :] - 2.0 * dots) * inv_s2
                 k_loc = min(topk, e - s)
                 top_loc = np.argpartition(dmat, k_loc - 1, axis=1)[:, :k_loc]
                 rows = np.arange(len(q_arr))[:, None]
@@ -580,9 +583,9 @@ class GlobalHoughIndex:
         ui_mask = common.bigmap_geometry_mask(frame.width, frame.height)
         verified_candidates: List[common.RegistrationOutcome] = []
         q_i8, _ = quantize_int8(q_pca, q_scale=self.q_scale)
-        q_i32 = q_i8.astype(np.int32)
-        q_n2 = (q_i32 ** 2).sum(axis=1)
-        inv_s2 = 1.0 / (self.q_scale * self.q_scale)
+        q_f32 = q_i8.astype(np.float32)
+        q_n2 = (q_f32 ** 2).sum(axis=1)
+        inv_s2 = np.float32(1.0 / (self.q_scale * self.q_scale))
 
         for cand in hough_candidates:
             lid = cand["layer_index"]
@@ -604,11 +607,11 @@ class GlobalHoughIndex:
             loc_pts = pts_layer[in_roi]
             if len(loc_pts) < 2:
                 continue
-            loc_i32 = self.local_int8[s_slice:e_slice][in_roi].astype(np.int32)
-            loc_n2 = (loc_i32 ** 2).sum(axis=1)
-            dmat = np.maximum(0.0, (q_n2[:, None] + loc_n2[None, :] - 2 * (q_i32 @ loc_i32.T)).astype(np.float32) * inv_s2)
+            loc_f32 = self.local_int8[s_slice:e_slice][in_roi].astype(np.float32)
+            loc_n2 = (loc_f32 ** 2).sum(axis=1)
+            dmat = np.maximum(0.0, q_n2[:, None] + loc_n2[None, :] - 2.0 * (q_f32 @ loc_f32.T)) * inv_s2
             top2 = np.argpartition(dmat, 1, axis=1)[:, :2]
-            rows = np.arange(len(q_i32))[:, None]
+            rows = np.arange(len(q_f32))[:, None]
             d_top2 = np.sqrt(dmat[rows, top2])
             swap = d_top2[:, 1] < d_top2[:, 0]
             if np.any(swap):
@@ -678,19 +681,43 @@ class GlobalHoughIndex:
         }
 
 
+def _load_poses_from_json(poses_json: Path, variant: str = "baseline_framepx") -> Dict[str, dict]:
+    raw = json.loads(poses_json.read_text(encoding="utf-8"))
+    out: Dict[str, dict] = {}
+    for row in raw.get("frames", []):
+        if "variants" in row:
+            v = row["variants"].get(variant) or next(iter(row["variants"].values()), None)
+            if v:
+                out[row["frame"]] = v
+        elif "mode" in row:
+            out[row["frame"]] = row
+    return out
+
+
 def _load_ground_truth(
     frames: Sequence[common.FrameEntry],
     layers: Sequence[common.ReferenceLayerData],
     labels_json: Optional[Path],
     gt_mode: str = "baseline_framepx",
+    poses_json: Optional[Path] = None,
+    poses_variant: str = "baseline_framepx",
 ) -> Dict[str, common.RegistrationOutcome]:
     gt_map: Dict[str, common.RegistrationOutcome] = {}
     labels_raw: dict = {}
     if labels_json is not None:
         labels_raw = json.loads(labels_json.read_text(encoding="utf-8"))
+    poses_raw: Dict[str, dict] = _load_poses_from_json(poses_json, poses_variant) if poses_json is not None else {}
 
-    # Lazy baseline refs only if at least one frame lacks an explicit label
-    need_baseline = any(f.name not in labels_raw and f.path.stem not in labels_raw for f in frames)
+    def lookup_entry(f: common.FrameEntry) -> Optional[dict]:
+        for source in (labels_raw, poses_raw):
+            if f.name in source:
+                return source[f.name]
+            if f.path.stem in source:
+                return source[f.path.stem]
+        return None
+
+    # Lazy baseline refs only if at least one frame lacks an explicit label or precomputed pose
+    need_baseline = any(lookup_entry(f) is None for f in frames)
     prefs = None
     if need_baseline:
         prefs = [common.PreparedReference(layer, upright=False, rootsift=False, matcher_kind="bf") for layer in layers]
@@ -702,13 +729,13 @@ def _load_ground_truth(
     ransac_mode = "cpp_map_units" if gt_mode == "baseline_cpp" else "frame_px_affine"
 
     for f in frames:
-        entry = labels_raw.get(f.name) or labels_raw.get(f.path.stem)
+        entry = lookup_entry(f)
         if entry is not None:
             mode = entry.get("mode", "found")
             if mode != "found":
                 gt_map[f.name] = common.RegistrationOutcome(mode=mode)
                 continue
-            if "matrix" in entry:
+            if entry.get("matrix") is not None:
                 mat = np.asarray(entry["matrix"], dtype=np.float64)
             else:
                 s = float(entry["scale"])
@@ -758,11 +785,15 @@ def evaluate_h2(
     ransac_px_1440: float = 3.0,
     labels_json: Optional[Path] = None,
     gt_mode: str = "baseline_framepx",
+    poses_json: Optional[Path] = None,
+    poses_variant: str = "baseline_framepx",
 ) -> dict:
     _require_np()
     common.require_cv_numpy()
     index = GlobalHoughIndex(layers, upright=upright, nlist=nlist, use_pq=use_pq)
-    gt_map = _load_ground_truth(frames, layers, labels_json, gt_mode=gt_mode)
+    gt_map = _load_ground_truth(
+        frames, layers, labels_json, gt_mode=gt_mode, poses_json=poses_json, poses_variant=poses_variant
+    )
 
     rows: List[dict] = []
     gt_found_total = 0
@@ -869,6 +900,8 @@ def evaluate_h2(
             "ransac_px_1440": ransac_px_1440,
             "gt_mode": gt_mode,
             "labels_json": str(labels_json) if labels_json else None,
+            "poses_json": str(poses_json) if poses_json else None,
+            "poses_variant": poses_variant if poses_json else None,
         },
         "index_stats": {
             "layers": len(layers),
@@ -942,6 +975,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--ransac-px", type=float, default=3.0, help="3-DoF LO-RANSAC threshold in 1440p frame pixels")
     ap.add_argument("--labels-json", type=Path, default=None, help="Optional ground-truth poses JSON")
     ap.add_argument("--gt-mode", choices=("baseline_framepx", "baseline_cpp"), default="baseline_framepx")
+    ap.add_argument("--poses-json", type=Path, default=None, help="Optional H1 JSON output to reuse baseline poses")
+    ap.add_argument("--poses-variant", default="baseline_framepx", help="Variant key in --poses-json")
     ap.add_argument("--dump-stride", type=int, default=1)
     ap.add_argument("--max-frames", type=int, default=0)
     args = ap.parse_args(argv)
@@ -966,6 +1001,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ransac_px_1440=args.ransac_px,
         labels_json=args.labels_json,
         gt_mode=args.gt_mode,
+        poses_json=args.poses_json,
+        poses_variant=args.poses_variant,
     )
     summary = format_h2_summary(report)
     stem = "h2_global_index_pq16x8" if args.pq else "h2_global_index"

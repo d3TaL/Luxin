@@ -12,7 +12,7 @@ Note on stock OpenCV SIFT:
   1560x720, emulating `firstOctave = 0` at 720p without modifying OpenCV.
 
 Usage:
-  python3 -I spike/eval_h1_query_quality.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
+  python3 spike/eval_h1_query_quality.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
       [--select 183953,184124,185915] [--matcher bf|flann] [--ransac-px 3.0]
 """
 from __future__ import annotations

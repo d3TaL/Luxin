@@ -6,7 +6,7 @@ For registered frames, warps the matched reference layer into frame space and co
   - SIFT L2 and RootSIFT descriptor distance distributions for geometric inliers vs outliers (plus ROC-AUC)
 
 Usage:
-  python3 -I spike/eval_h4_style_gap.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
+  python3 spike/eval_h4_style_gap.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
       [--select 183953,184124,185915] [--poses-json out/h1_query_quality.json]
 """
 from __future__ import annotations
@@ -26,6 +26,11 @@ except ImportError:  # pragma: no cover
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bigmap_vnext_common as common  # noqa: E402
+
+
+def _median(vals: Sequence[Optional[float]]) -> Optional[float]:
+    clean = [float(v) for v in vals if v is not None]
+    return float(statistics.median(clean)) if clean else None
 
 
 def ncc_1d(a: Any, b: Any, min_std: float = 1e-3) -> Optional[float]:
@@ -166,9 +171,18 @@ def evaluate_h4(
     cv2 = common.cv2
     layer_by_key = {(l.space, l.id): l for l in layers}
     layer_by_name = {(l.space, l.name): l for l in layers}
-    prefs = [common.PreparedReference(l, upright=False, rootsift=False, matcher_kind="bf") for l in layers]
-    pref_by_idx = {p.layer.index: p for p in prefs}
     precomputed = _load_poses_json(poses_json, poses_variant) if poses_json else None
+    pref_cache: Dict[int, common.PreparedReference] = {}
+
+    def get_pref(layer: common.ReferenceLayerData) -> common.PreparedReference:
+        pref = pref_cache.get(id(layer))
+        if pref is None:
+            pref = common.PreparedReference(layer, upright=False, rootsift=False, matcher_kind="bf")
+            pref_cache[id(layer)] = pref
+        return pref
+
+    def get_all_prefs() -> List[common.PreparedReference]:
+        return [get_pref(l) for l in layers]
 
     feat_cfg = dict(
         use_ui_mask=True, max_rows=1440, target_height=None, nfeatures=12000,
@@ -195,11 +209,15 @@ def evaluate_h4(
                     f2r = _world_to_f2r(np.asarray(p["matrix"], dtype=np.float64), matched_layer)
         else:
             out = common.register_frame_against_refs(
-                frame, prefs, feature_cfg=feat_cfg, ransac_mode="frame_px_affine", ransac_px_1440=ransac_px_1440
+                frame, get_all_prefs(), feature_cfg=feat_cfg, ransac_mode="frame_px_affine", ransac_px_1440=ransac_px_1440
             )
             reg_mode = out.mode
             if out.mode == "found":
-                matched_layer = layers[out.layer_index] if out.layer_index < len(layers) else layer_by_key.get((out.space, out.layer_id))
+                matched_layer = (
+                    layer_by_key.get((out.space, out.layer_id))
+                    or layer_by_name.get((out.space, out.layer_name))
+                    or (layers[out.layer_index] if 0 <= out.layer_index < len(layers) else None)
+                )
                 f2r = out.frame_to_ref
 
         if reg_mode != "found" or matched_layer is None or f2r is None:
@@ -262,7 +280,7 @@ def evaluate_h4(
                 cell_rows.append({"gx": gx, "gy": gy, "pixels": nv, "ncc": cn, "grad_ncc": cgn})
 
         # Descriptor distance distribution of inliers vs outliers against matched reference
-        pref = pref_by_idx[matched_layer.index]
+        pref = get_pref(matched_layer)
         q_feats = common.extract_sift_features(frame.gray, **feat_cfg)
         pairs = pref.knn_match(q_feats.descriptors)
         unique = common.deduplicate_ratio_matches(pairs, q_feats.points, pref.points, matched_layer.units_per_px, ratio=0.8)
@@ -331,14 +349,14 @@ def evaluate_h4(
         "summary": {
             "frames_total": len(frame_rows),
             "frames_analyzed": len(analyzed),
-            "median_global_ncc": float(statistics.median([r["global_ncc"] for r in analyzed if r["global_ncc"] is not None])) if analyzed else None,
-            "median_global_grad_ncc": float(statistics.median([r["global_grad_ncc"] for r in analyzed if r["global_grad_ncc"] is not None])) if analyzed else None,
-            "median_cell_ncc": float(statistics.median([r["cell_ncc_median"] for r in analyzed if r["cell_ncc_median"] is not None])) if analyzed else None,
-            "median_cell_grad_ncc": float(statistics.median([r["cell_grad_ncc_median"] for r in analyzed if r["cell_grad_ncc_median"] is not None])) if analyzed else None,
-            "median_gain": float(statistics.median([r["histogram"]["linear_fit"]["gain"] for r in analyzed])) if analyzed else None,
-            "median_bias": float(statistics.median([r["histogram"]["linear_fit"]["bias"] for r in analyzed])) if analyzed else None,
-            "median_hist_intersection": float(statistics.median([r["histogram"]["hist_intersection"] for r in analyzed])) if analyzed else None,
-            "median_wasserstein_gray": float(statistics.median([r["histogram"]["wasserstein_1d_gray"] for r in analyzed])) if analyzed else None,
+            "median_global_ncc": _median([r["global_ncc"] for r in analyzed]),
+            "median_global_grad_ncc": _median([r["global_grad_ncc"] for r in analyzed]),
+            "median_cell_ncc": _median([r["cell_ncc_median"] for r in analyzed]),
+            "median_cell_grad_ncc": _median([r["cell_grad_ncc_median"] for r in analyzed]),
+            "median_gain": _median([r["histogram"]["linear_fit"]["gain"] for r in analyzed]),
+            "median_bias": _median([r["histogram"]["linear_fit"]["bias"] for r in analyzed]),
+            "median_hist_intersection": _median([r["histogram"]["hist_intersection"] for r in analyzed]),
+            "median_wasserstein_gray": _median([r["histogram"]["wasserstein_1d_gray"] for r in analyzed]),
             "pooled_descriptor_distances": {
                 "sift_l2": distance_distribution(all_sift_inl, all_sift_out),
                 "rootsift_l2": distance_distribution(all_root_inl, all_root_out),

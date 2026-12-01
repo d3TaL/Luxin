@@ -1,7 +1,7 @@
 """Synthetic and pure-Python tests for vNext big-map hypothesis evaluation scripts (H1-H4).
 
 Run:
-  python3 -I spike/test_bigmap_vnext_hypotheses.py
+  python3 spike/test_bigmap_vnext_hypotheses.py
 """
 from __future__ import annotations
 
@@ -196,12 +196,40 @@ class PurePythonCommonTests(unittest.TestCase):
         ]
         for script in scripts:
             proc = subprocess.run(
-                [sys.executable, "-I", str(SPIKE_DIR / script), "--help"],
+                [sys.executable, str(SPIKE_DIR / script), "--help"],
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(proc.returncode, 0, f"{script} --help failed: {proc.stderr}")
             self.assertIn("--frames", proc.stdout)
+
+    def test_h4_median_handles_empty_and_nones(self):
+        self.assertIsNone(h4._median([]))
+        self.assertIsNone(h4._median([None, None]))
+        self.assertEqual(h4._median([1.0, None, 3.0]), 2.0)
+
+    def test_h2_load_poses_from_json_selects_variant(self):
+        payload = {
+            "frames": [
+                {
+                    "frame": "183953.png",
+                    "variants": {
+                        "baseline_cpp": {"mode": "rejected", "space": ""},
+                        "baseline_framepx": {"mode": "found", "space": "twt702", "layer_id": "d1"},
+                    },
+                },
+                {"frame": "185915.png", "mode": "rejected"},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "h1.json"
+            p.write_text(json.dumps(payload), encoding="utf-8")
+            parsed = h2._load_poses_from_json(p, variant="baseline_framepx")
+            self.assertEqual(parsed["183953.png"]["mode"], "found")
+            self.assertEqual(parsed["183953.png"]["layer_id"], "d1")
+            self.assertEqual(parsed["185915.png"]["mode"], "rejected")
+            parsed_cpp = h2._load_poses_from_json(p, variant="baseline_cpp")
+            self.assertEqual(parsed_cpp["183953.png"]["mode"], "rejected")
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy required")
@@ -414,7 +442,7 @@ class SyntheticPipelineTests(unittest.TestCase):
         out_dir = self.root / "out"
         proc = subprocess.run(
             [
-                sys.executable, "-I", str(SPIKE_DIR / "run_vnext_hypotheses.py"),
+                sys.executable, str(SPIKE_DIR / "run_vnext_hypotheses.py"),
                 "--frames", str(dump),
                 "--pack", str(self.pack_zip),
                 "--out", str(out_dir),

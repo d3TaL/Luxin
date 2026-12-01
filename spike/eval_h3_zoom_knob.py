@@ -6,7 +6,7 @@ localizes the slider knob inside the track to produce knobNorm in [0, 1] (0 = '-
 and fits log(scale_1440) vs knobNorm per space and globally.
 
 Usage:
-  python3 -I spike/eval_h3_zoom_knob.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
+  python3 spike/eval_h3_zoom_knob.py --frames PATH [PATH ...] --pack PACK_OR_DIR --out OUT_DIR
       [--select 183953,184124,185915] [--poses-json out/h1_query_quality.json]
 """
 from __future__ import annotations
