@@ -7,6 +7,7 @@
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/features2d.hpp>
@@ -68,7 +69,197 @@ cv::Mat warpToMinimap(const cv::Mat& image, const cv::Mat& matrix, cv::Size mm_s
     return dst;
 }
 
+struct UprightKeypointKey {
+    long long x16 = 0;
+    long long y16 = 0;
+    int octave = 0;
+    long long size16 = 0;
+
+    bool operator==(const UprightKeypointKey& other) const {
+        return x16 == other.x16 && y16 == other.y16 &&
+               octave == other.octave && size16 == other.size16;
+    }
+};
+
+struct UprightKeypointKeyHash {
+    size_t operator()(const UprightKeypointKey& k) const {
+        size_t h = std::hash<long long>{}(k.x16);
+        auto mix = [&](size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+        mix(std::hash<long long>{}(k.y16));
+        mix(std::hash<int>{}(k.octave));
+        mix(std::hash<long long>{}(k.size16));
+        return h;
+    }
+};
+
+cv::Ptr<cv::FlannBasedMatcher> buildFlannMatcher(const cv::Mat& descriptors) {
+    if (descriptors.empty() || descriptors.rows < 2) {
+        return {};
+    }
+    auto matcher = cv::makePtr<cv::FlannBasedMatcher>(
+        cv::makePtr<cv::flann::KDTreeIndexParams>(5),
+        cv::makePtr<cv::flann::SearchParams>(64)
+    );
+    matcher->add(std::vector<cv::Mat>{descriptors});
+    matcher->train();
+    return matcher;
+}
+
 } // namespace
+
+void convertToRootSift(cv::Mat& descriptors) {
+    if (descriptors.empty()) {
+        return;
+    }
+    if (descriptors.type() != CV_32F) {
+        descriptors.convertTo(descriptors, CV_32F);
+    }
+    const int cols = descriptors.cols;
+    for (int r = 0; r < descriptors.rows; ++r) {
+        float* row = descriptors.ptr<float>(r);
+        double l1 = 0.0;
+        for (int c = 0; c < cols; ++c) {
+            if (row[c] < 0.0f || !std::isfinite(row[c])) {
+                row[c] = 0.0f;
+            }
+            l1 += row[c];
+        }
+        const double inv_l1 = 1.0 / std::max(l1, 1e-12);
+        double l2_sq = 0.0;
+        for (int c = 0; c < cols; ++c) {
+            const float val = std::sqrt(static_cast<float>(row[c] * inv_l1));
+            row[c] = val;
+            l2_sq += static_cast<double>(val) * val;
+        }
+        const float inv_l2 = static_cast<float>(1.0 / std::max(std::sqrt(l2_sq), 1e-12));
+        for (int c = 0; c < cols; ++c) {
+            row[c] *= inv_l2;
+        }
+    }
+}
+
+std::vector<cv::KeyPoint> dedupeUprightKeypoints(const std::vector<cv::KeyPoint>& keypoints) {
+    if (keypoints.empty()) {
+        return {};
+    }
+    std::unordered_map<UprightKeypointKey, size_t, UprightKeypointKeyHash> best_by_key;
+    best_by_key.reserve(keypoints.size());
+    for (size_t i = 0; i < keypoints.size(); ++i) {
+        const auto& kp = keypoints[i];
+        const UprightKeypointKey key{
+            std::llround(static_cast<double>(kp.pt.x) * 16.0),
+            std::llround(static_cast<double>(kp.pt.y) * 16.0),
+            kp.octave,
+            std::llround(static_cast<double>(kp.size) * 16.0)
+        };
+        auto it = best_by_key.find(key);
+        if (it == best_by_key.end()) {
+            best_by_key.emplace(key, i);
+        } else if (kp.response > keypoints[it->second].response) {
+            it->second = i;
+        }
+    }
+
+    std::vector<size_t> winner_indices;
+    winner_indices.reserve(best_by_key.size());
+    for (const auto& kv : best_by_key) {
+        winner_indices.push_back(kv.second);
+    }
+    std::sort(winner_indices.begin(), winner_indices.end());
+
+    std::vector<cv::KeyPoint> out;
+    out.reserve(winner_indices.size());
+    for (size_t idx : winner_indices) {
+        cv::KeyPoint kp = keypoints[idx];
+        kp.angle = 0.0f;
+        out.push_back(kp);
+    }
+    return out;
+}
+
+std::vector<cv::KeyPoint> bucketKeypoints(
+    const std::vector<cv::KeyPoint>& keypoints,
+    cv::Size image_size,
+    int grid_cols,
+    int grid_rows,
+    int base_per_cell,
+    int target_total,
+    int max_per_cell
+) {
+    if (keypoints.empty() || image_size.width <= 0 || image_size.height <= 0 ||
+        grid_cols <= 0 || grid_rows <= 0 || base_per_cell <= 0) {
+        return keypoints;
+    }
+
+    std::vector<std::vector<size_t>> cells(static_cast<size_t>(grid_cols) * grid_rows);
+    for (size_t i = 0; i < keypoints.size(); ++i) {
+        const auto& kp = keypoints[i];
+        const int cx = std::clamp(
+            static_cast<int>(std::floor(static_cast<double>(kp.pt.x) * grid_cols / image_size.width)),
+            0, grid_cols - 1
+        );
+        const int cy = std::clamp(
+            static_cast<int>(std::floor(static_cast<double>(kp.pt.y) * grid_rows / image_size.height)),
+            0, grid_rows - 1
+        );
+        cells[static_cast<size_t>(cy) * grid_cols + cx].push_back(i);
+    }
+
+    auto stronger = [&](size_t a, size_t b) {
+        if (keypoints[a].response != keypoints[b].response) {
+            return keypoints[a].response > keypoints[b].response;
+        }
+        if (keypoints[a].pt.x != keypoints[b].pt.x) {
+            return keypoints[a].pt.x < keypoints[b].pt.x;
+        }
+        if (keypoints[a].pt.y != keypoints[b].pt.y) {
+            return keypoints[a].pt.y < keypoints[b].pt.y;
+        }
+        return a < b;
+    };
+
+    std::vector<cv::KeyPoint> selected;
+    selected.reserve(target_total > 0 ? static_cast<size_t>(target_total) : keypoints.size());
+    const size_t base = static_cast<size_t>(base_per_cell);
+    for (auto& cell : cells) {
+        if (cell.empty()) {
+            continue;
+        }
+        std::sort(cell.begin(), cell.end(), stronger);
+        const size_t take = std::min(base, cell.size());
+        for (size_t r = 0; r < take; ++r) {
+            selected.push_back(keypoints[cell[r]]);
+        }
+    }
+
+    if (target_total > 0 && selected.size() < static_cast<size_t>(target_total)) {
+        const size_t effective_max = static_cast<size_t>(std::max(base_per_cell, max_per_cell));
+        struct Leftover {
+            size_t rank_offset;
+            size_t idx;
+        };
+        std::vector<Leftover> leftovers;
+        for (const auto& cell : cells) {
+            const size_t lim = std::min(effective_max, cell.size());
+            for (size_t r = base; r < lim; ++r) {
+                leftovers.push_back({r - base, cell[r]});
+            }
+        }
+        std::sort(leftovers.begin(), leftovers.end(), [&](const Leftover& a, const Leftover& b) {
+            if (a.rank_offset != b.rank_offset) {
+                return a.rank_offset < b.rank_offset;
+            }
+            return stronger(a.idx, b.idx);
+        });
+        const size_t need = static_cast<size_t>(target_total) - selected.size();
+        const size_t add = std::min(need, leftovers.size());
+        for (size_t i = 0; i < add; ++i) {
+            selected.push_back(keypoints[leftovers[i].idx]);
+        }
+    }
+
+    return selected;
+}
 
 MinimapSpec MinimapSpec::forFrameHeight(int frame_height) {
     MinimapSpec spec;
@@ -198,14 +389,40 @@ LayerReference::LayerReference(
     for (const auto& kp : kps) {
         points_.push_back(kp.pt);
     }
-    if (!descriptors_.empty() && points_.size() >= 2) {
-        global_matcher_ = cv::makePtr<cv::FlannBasedMatcher>(
-            cv::makePtr<cv::flann::KDTreeIndexParams>(5),
-            cv::makePtr<cv::flann::SearchParams>(64)
-        );
-        global_matcher_->add(std::vector<cv::Mat>{descriptors_});
-        global_matcher_->train();
-    }
+    global_matcher_ = buildFlannMatcher(descriptors_);
+    bigmap_seed_kps_ = dedupeUprightKeypoints(kps);
+}
+
+void LayerReference::prepareBigMapIndex() const {
+    std::call_once(bigmap_once_, [this]() {
+        std::vector<cv::KeyPoint> kps = bigmap_seed_kps_;
+        if (kps.empty()) {
+            bigmap_seed_kps_.clear();
+            bigmap_seed_kps_.shrink_to_fit();
+            return;
+        }
+        cv::Mat desc;
+        createSift()->compute(gray_, kps, desc);
+        if (!desc.empty() && kps.size() == static_cast<size_t>(desc.rows)) {
+            convertToRootSift(desc);
+            std::vector<cv::Point2f> pts;
+            pts.reserve(kps.size());
+            for (const auto& kp : kps) {
+                pts.push_back(kp.pt);
+            }
+            auto matcher = buildFlannMatcher(desc);
+            bigmap_points_ = std::move(pts);
+            bigmap_descriptors_ = std::move(desc);
+            bigmap_matcher_ = std::move(matcher);
+        }
+        bigmap_seed_kps_.clear();
+        bigmap_seed_kps_.shrink_to_fit();
+    });
+}
+
+size_t LayerReference::bigMapFeatureCount() const {
+    prepareBigMapIndex();
+    return bigmap_points_.size();
 }
 
 bool LayerReference::registerQuery(
@@ -217,12 +434,25 @@ bool LayerReference::registerQuery(
     double radius,
     Registration& out_reg,
     double min_scale_ratio,
-    double max_scale_ratio
+    double max_scale_ratio,
+    ReferenceFeatureSpace feature_space,
+    RansacErrorSpace ransac_space,
+    double ransac_reproj_px_1440
 ) const {
-    if (descriptors_.empty() || points_.size() < 2 || query_descriptors.empty() || query_points.size() < 6) {
+    if (feature_space == ReferenceFeatureSpace::UprightRootSift) {
+        prepareBigMapIndex();
+    }
+    const bool use_bigmap = feature_space == ReferenceFeatureSpace::UprightRootSift;
+    const std::vector<cv::Point2f>& ref_points = use_bigmap ? bigmap_points_ : points_;
+    const cv::Mat& ref_descriptors = use_bigmap ? bigmap_descriptors_ : descriptors_;
+    const cv::Ptr<cv::FlannBasedMatcher>& ref_matcher = use_bigmap ? bigmap_matcher_ : global_matcher_;
+    std::mutex& ref_mutex = use_bigmap ? bigmap_matcher_mutex_ : matcher_mutex_;
+
+    if (ref_descriptors.empty() || ref_points.size() < 2 || query_descriptors.empty() || query_points.size() < 6) {
         return false;
     }
 
+    const std::vector<cv::Point2f>* active_points = &ref_points;
     std::vector<cv::Point2f> cand_points;
     cv::Mat cand_descriptors;
 
@@ -233,9 +463,9 @@ bool LayerReference::registerQuery(
         const double r = (max_dim / (2.0 * hint->scale) + radius) / upp_;
 
         std::vector<int> keep_indices;
-        keep_indices.reserve(points_.size());
-        for (size_t i = 0; i < points_.size(); ++i) {
-            if (std::abs(points_[i].x - cx) <= r && std::abs(points_[i].y - cy) <= r) {
+        keep_indices.reserve(ref_points.size());
+        for (size_t i = 0; i < ref_points.size(); ++i) {
+            if (std::abs(ref_points[i].x - cx) <= r && std::abs(ref_points[i].y - cy) <= r) {
                 keep_indices.push_back(static_cast<int>(i));
             }
         }
@@ -243,24 +473,22 @@ bool LayerReference::registerQuery(
             return false;
         }
         cand_points.reserve(keep_indices.size());
-        cand_descriptors.create(static_cast<int>(keep_indices.size()), descriptors_.cols, descriptors_.type());
+        cand_descriptors.create(static_cast<int>(keep_indices.size()), ref_descriptors.cols, ref_descriptors.type());
         for (size_t k = 0; k < keep_indices.size(); ++k) {
             int idx = keep_indices[k];
-            cand_points.push_back(points_[idx]);
-            descriptors_.row(idx).copyTo(cand_descriptors.row(static_cast<int>(k)));
+            cand_points.push_back(ref_points[idx]);
+            ref_descriptors.row(idx).copyTo(cand_descriptors.row(static_cast<int>(k)));
         }
-    } else {
-        cand_points = points_;
-        cand_descriptors = descriptors_;
+        active_points = &cand_points;
     }
 
     std::vector<std::vector<cv::DMatch>> pairs;
     if (hint != nullptr) {
         cv::BFMatcher local_matcher(cv::NORM_L2);
         local_matcher.knnMatch(query_descriptors, cand_descriptors, pairs, 2);
-    } else if (global_matcher_) {
-        std::lock_guard<std::mutex> lock(matcher_mutex_);
-        global_matcher_->knnMatch(query_descriptors, pairs, 2);
+    } else if (ref_matcher) {
+        std::lock_guard<std::mutex> lock(ref_mutex);
+        ref_matcher->knnMatch(query_descriptors, pairs, 2);
     } else {
         return false;
     }
@@ -281,7 +509,7 @@ bool LayerReference::registerQuery(
     std::set<std::pair<int, int>> used_r;
     for (const auto& m : good) {
         const auto& qp = query_points[m.queryIdx];
-        const auto& rp = cand_points[m.trainIdx];
+        const auto& rp = (*active_points)[m.trainIdx];
         auto qkey = std::make_pair(
             static_cast<int>(std::llround(qp.x * 2.0f)),
             static_cast<int>(std::llround(qp.y * 2.0f))
@@ -307,14 +535,33 @@ bool LayerReference::registerQuery(
     dst.reserve(unique.size());
     for (const auto& m : unique) {
         src.push_back(query_points[m.queryIdx]);
-        dst.push_back(cand_points[m.trainIdx]);
+        dst.push_back((*active_points)[m.trainIdx]);
     }
 
     cv::Mat inliers;
-    cv::Mat M = cv::estimateAffinePartial2D(
-        src, dst, inliers, cv::RANSAC, 3.0 / upp_
-    );
-    if (M.empty() || inliers.empty() || M.rows != 2 || M.cols != 3) {
+    cv::Mat M;
+    if (ransac_space == RansacErrorSpace::FramePixels) {
+        const double thresh_frame_px = ransac_reproj_px_1440 * unit_scale;
+        if (!(thresh_frame_px > 0.0 && std::isfinite(thresh_frame_px))) {
+            return false;
+        }
+        cv::Mat M_r2f = cv::estimateAffinePartial2D(
+            dst, src, inliers, cv::RANSAC, thresh_frame_px
+        );
+        if (M_r2f.empty() || inliers.empty() || M_r2f.rows != 2 || M_r2f.cols != 3 || !cv::checkRange(M_r2f)) {
+            return false;
+        }
+        const double r_scale = std::hypot(M_r2f.at<double>(0, 0), M_r2f.at<double>(1, 0));
+        if (!std::isfinite(r_scale) || r_scale < 1e-6) {
+            return false;
+        }
+        cv::invertAffineTransform(M_r2f, M);
+    } else {
+        M = cv::estimateAffinePartial2D(
+            src, dst, inliers, cv::RANSAC, 3.0 / upp_
+        );
+    }
+    if (M.empty() || inliers.empty() || M.rows != 2 || M.cols != 3 || !cv::checkRange(M)) {
         return false;
     }
 

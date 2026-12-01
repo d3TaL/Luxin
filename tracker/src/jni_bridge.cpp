@@ -493,6 +493,9 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeAddLayerReferenceFro
             static_cast<double>(origin_x),
             static_cast<double>(origin_y)
         );
+        if (luxin::defaultBigMapRegistrationConfig().pipeline == luxin::BigMapQueryPipeline::UprightRootSift) {
+            ref->prepareBigMapIndex();
+        }
         std::lock_guard<std::mutex> lock(ctx->mutex);
         ctx->models.push_back(std::move(ref));
         ctx->bigmap.reset();

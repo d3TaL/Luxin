@@ -87,6 +87,34 @@ struct PositionFix {
     double score = 0.0;
 };
 
+enum class ReferenceFeatureSpace {
+    StandardSift,    // Existing oriented SIFT descriptors (minimap & legacy big-map)
+    UprightRootSift, // Stage 3 upright (angle=0) deduped RootSIFT descriptors (big-map)
+};
+
+enum class RansacErrorSpace {
+    ReferenceMapUnits, // Existing: estimateAffinePartial2D(frame -> ref, thresh = 3.0 / upp_)
+    FramePixels,       // Stage 3:  estimateAffinePartial2D(ref -> frame, thresh = ransac_px_1440 * unit_scale)
+};
+
+// In-place L1 -> sqrt -> unit-L2 normalization (Arandjelovic & Zisserman 2012).
+void convertToRootSift(cv::Mat& descriptors);
+
+// Forces angle=0 and drops multi-orientation SIFT duplicates at identical (x, y, octave, size).
+std::vector<cv::KeyPoint> dedupeUprightKeypoints(const std::vector<cv::KeyPoint>& keypoints);
+
+// Spatially uniform 2-pass bucketing: keeps up to base_per_cell strongest keypoints per cell, then
+// optionally water-fills remaining high-response keypoints up to target_total (capped by max_per_cell).
+std::vector<cv::KeyPoint> bucketKeypoints(
+    const std::vector<cv::KeyPoint>& keypoints,
+    cv::Size image_size,
+    int grid_cols = 16,
+    int grid_rows = 8,
+    int base_per_cell = 12,
+    int target_total = 0,
+    int max_per_cell = 0
+);
+
 struct LayerScore {
     std::string layer;
     double error = 0.0;
@@ -145,6 +173,11 @@ public:
     double originX() const { return ox_; }
     double originY() const { return oy_; }
 
+    // Precompute or ensure the separate upright RootSIFT FLANN index used by big-map registration.
+    void prepareBigMapIndex() const;
+    size_t standardFeatureCount() const { return points_.size(); }
+    size_t bigMapFeatureCount() const;
+
     // Scale ratios are relative to unit_scale; defaults preserve minimap behaviour.
     // Big-map geometry supplies a wider range, without treating its centre as the player.
     bool registerQuery(
@@ -156,7 +189,10 @@ public:
         double radius,
         Registration& out_reg,
         double min_scale_ratio = 0.8,
-        double max_scale_ratio = 3.4
+        double max_scale_ratio = 3.4,
+        ReferenceFeatureSpace feature_space = ReferenceFeatureSpace::StandardSift,
+        RansacErrorSpace ransac_space = RansacErrorSpace::ReferenceMapUnits,
+        double ransac_reproj_px_1440 = 3.0
     ) const;
 
 private:
@@ -174,6 +210,13 @@ private:
     cv::Mat descriptors_;
     cv::Ptr<cv::FlannBasedMatcher> global_matcher_;
     mutable std::mutex matcher_mutex_; // FLANN's index is shared with the absolute refresh worker.
+
+    mutable std::once_flag bigmap_once_;
+    mutable std::vector<cv::KeyPoint> bigmap_seed_kps_;
+    mutable std::vector<cv::Point2f> bigmap_points_;
+    mutable cv::Mat bigmap_descriptors_;
+    mutable cv::Ptr<cv::FlannBasedMatcher> bigmap_matcher_;
+    mutable std::mutex bigmap_matcher_mutex_;
 };
 
 cv::Mat poseMatrix(const LayerReference& ref, const MinimapCrop& mm, const PositionFix& fix);

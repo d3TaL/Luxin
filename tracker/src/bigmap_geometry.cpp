@@ -47,7 +47,51 @@ struct Candidate {
     double score;
 };
 
+#ifdef LUXIN_BIGMAP_LEGACY_QUERY
+constexpr bool kUseLegacyBigMapQuery = true;
+#else
+constexpr bool kUseLegacyBigMapQuery = false;
+#endif
+
+BigMapRegistrationConfig makeVNextConfig(int target_height) {
+    BigMapRegistrationConfig cfg;
+    cfg.pipeline = BigMapQueryPipeline::UprightRootSift;
+    cfg.target_height = target_height;
+    cfg.nfeatures = 12000;
+    cfg.bucket_cols = 16;
+    cfg.bucket_rows = 8;
+    cfg.bucket_base_per_cell = 12;
+    cfg.bucket_target_total = 640;
+    cfg.bucket_max_per_cell = 48;
+    cfg.ransac_reproj_px_1440 = 3.0;
+    return cfg;
+}
+
 } // namespace
+
+BigMapRegistrationConfig BigMapRegistrationConfig::legacy1440() {
+    BigMapRegistrationConfig cfg;
+    cfg.pipeline = BigMapQueryPipeline::Legacy1440;
+    cfg.target_height = 1440;
+    cfg.nfeatures = 12000;
+    cfg.bucket_cols = 0;
+    cfg.bucket_rows = 0;
+    cfg.bucket_base_per_cell = 0;
+    cfg.bucket_target_total = 0;
+    cfg.bucket_max_per_cell = 0;
+    cfg.ransac_reproj_px_1440 = 3.0;
+    return cfg;
+}
+
+BigMapRegistrationConfig BigMapRegistrationConfig::vnext720() { return makeVNextConfig(720); }
+BigMapRegistrationConfig BigMapRegistrationConfig::vnext540() { return makeVNextConfig(540); }
+BigMapRegistrationConfig BigMapRegistrationConfig::vnext360() { return makeVNextConfig(360); }
+
+BigMapRegistrationConfig defaultBigMapRegistrationConfig() {
+    return kUseLegacyBigMapQuery
+        ? BigMapRegistrationConfig::legacy1440()
+        : BigMapRegistrationConfig::vnext540();
+}
 
 bool equivalentBigMapGeometry(const BigMapGeometry& a, const BigMapGeometry& b) {
     if (a.space.empty() || a.space != b.space || a.frame_width != b.frame_width ||
@@ -75,6 +119,12 @@ bool equivalentBigMapGeometry(const BigMapGeometry& a, const BigMapGeometry& b) 
 BigMapGeometry registerBigMap(const cv::Mat& frame,
     const std::vector<std::shared_ptr<LayerReference>>& references, double timestamp_seconds,
     BigMapRegistrationStats* stats) {
+    return registerBigMapWithConfig(frame, references, timestamp_seconds, defaultBigMapRegistrationConfig(), stats);
+}
+
+BigMapGeometry registerBigMapWithConfig(const cv::Mat& frame,
+    const std::vector<std::shared_ptr<LayerReference>>& references, double timestamp_seconds,
+    const BigMapRegistrationConfig& config, BigMapRegistrationStats* stats) {
     if (stats) *stats = {};
     using Clock = std::chrono::steady_clock;
     auto milliseconds = [](Clock::time_point start) {
@@ -87,13 +137,21 @@ BigMapGeometry registerBigMap(const cv::Mat& frame,
     rejected.frame_width = frame.cols;
     rejected.frame_height = frame.rows;
     rejected.timestamp_seconds = timestamp_seconds;
-    // Bound feature extraction cost; all returned geometry remains in original frame pixels.
-    const double resize = std::min(1.0, 1440.0 / frame.rows);
+
+    const bool is_vnext = config.pipeline == BigMapQueryPipeline::UprightRootSift;
+    const int target_h = config.target_height > 0 ? config.target_height : (is_vnext ? 540 : 1440);
     cv::Mat gray;
     if (frame.channels() == 3) cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
     else gray = frame;
     cv::Mat query;
-    cv::resize(gray, query, cv::Size(), resize, resize, cv::INTER_AREA);
+    if (double(target_h) < frame.rows) {
+        const double scale = double(target_h) / frame.rows;
+        const int qw = std::max(1, static_cast<int>(std::lround(frame.cols * scale)));
+        const int qh = std::max(1, static_cast<int>(std::lround(frame.rows * scale)));
+        cv::resize(gray, query, cv::Size(qw, qh), 0.0, 0.0, cv::INTER_AREA);
+    } else {
+        query = gray;
+    }
     const double kx = double(query.cols) / frame.cols;
     const double ky = double(query.rows) / frame.rows;
     MinimapCrop crop;
@@ -101,25 +159,60 @@ BigMapGeometry registerBigMap(const cv::Mat& frame,
     crop.mask = bigMapGeometryMask(frame.size());
     crop.lx = frame.cols / 2.0;
     crop.ly = frame.rows / 2.0;
+
     std::vector<cv::KeyPoint> keypoints;
     cv::Mat descriptors;
-    cv::SIFT::create(12000, 3, 0.02)->detectAndCompute(query, bigMapGeometryMask(query.size()), keypoints, descriptors);
+    const int nfeatures = config.nfeatures > 0 ? config.nfeatures : 12000;
+    auto sift = cv::SIFT::create(nfeatures, 3, 0.02);
+    const cv::Mat query_mask = bigMapGeometryMask(query.size());
+    if (is_vnext) {
+        std::vector<cv::KeyPoint> raw_keypoints;
+        sift->detect(query, raw_keypoints, query_mask);
+        keypoints = dedupeUprightKeypoints(raw_keypoints);
+        if (config.bucket_cols > 0 && config.bucket_rows > 0 && config.bucket_base_per_cell > 0) {
+            keypoints = bucketKeypoints(
+                keypoints, query.size(),
+                config.bucket_cols, config.bucket_rows,
+                config.bucket_base_per_cell,
+                config.bucket_target_total,
+                config.bucket_max_per_cell
+            );
+        }
+        if (!keypoints.empty()) {
+            sift->compute(query, keypoints, descriptors);
+            convertToRootSift(descriptors);
+        }
+    } else {
+        sift->detectAndCompute(query, query_mask, keypoints, descriptors);
+    }
     if (stats) {
         stats->features_ms = milliseconds(featureStart);
-        stats->query_features = static_cast<int>(keypoints.size());
+        stats->query_features = descriptors.empty() ? 0 : descriptors.rows;
         stats->extraction_width = query.cols;
         stats->extraction_height = query.rows;
     }
-    if (descriptors.empty()) return rejected;
+    if (descriptors.empty() || keypoints.size() != static_cast<size_t>(descriptors.rows)) return rejected;
     std::vector<cv::Point2f> points;
+    points.reserve(keypoints.size());
     for (const auto& kp : keypoints) points.emplace_back(kp.pt.x / kx, kp.pt.y / ky);
+
+    const auto feat_space = is_vnext
+        ? ReferenceFeatureSpace::UprightRootSift
+        : ReferenceFeatureSpace::StandardSift;
+    const auto ransac_space = is_vnext
+        ? RansacErrorSpace::FramePixels
+        : RansacErrorSpace::ReferenceMapUnits;
+
     std::vector<Candidate> candidates;
     for (const auto& ref : references) {
         if (!ref || !std::isfinite(ref->originX()) || !std::isfinite(ref->originY())) continue;
         Registration reg;
         const auto matchingStart = Clock::now();
-        const bool registered = ref->registerQuery(points, descriptors, crop, frame.rows / 1440.0,
-                nullptr, 0, reg, 0.1, 6.0);
+        const bool registered = ref->registerQuery(
+            points, descriptors, crop, frame.rows / 1440.0,
+            nullptr, 0, reg, 0.1, 6.0,
+            feat_space, ransac_space, config.ransac_reproj_px_1440
+        );
         if (stats) stats->matching_ms += milliseconds(matchingStart);
         if (!registered) continue;
         const auto validationStart = Clock::now();

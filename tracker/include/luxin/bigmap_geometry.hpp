@@ -41,10 +41,42 @@ struct BigMapRegistrationStats {
     int extraction_height = 0;
 };
 
+enum class BigMapQueryPipeline {
+    Legacy1440,      // Rollback: <=1440 rows, oriented SIFT(12000), RANSAC 3.0/upp in ref px
+    UprightRootSift, // Stage 3: downscaled query, upright+dedup+waterfill-bucket+RootSIFT, frame-px RANSAC
+};
+
+struct BigMapRegistrationConfig {
+    BigMapQueryPipeline pipeline = BigMapQueryPipeline::UprightRootSift;
+    int target_height = 540;       // Measured sweet spot across 1, 4, and 8 u/px (presets for 720 / 540 / 360)
+    int nfeatures = 12000;
+    int bucket_cols = 16;
+    int bucket_rows = 8;
+    int bucket_base_per_cell = 12;
+    int bucket_target_total = 640; // Water-fill budget for small/sparse scenes (e.g. dungeons); 0 = fixed cap
+    int bucket_max_per_cell = 48;
+    double ransac_reproj_px_1440 = 3.0;
+
+    static BigMapRegistrationConfig legacy1440();
+    static BigMapRegistrationConfig vnext720();
+    static BigMapRegistrationConfig vnext540();
+    static BigMapRegistrationConfig vnext360();
+};
+
+BigMapRegistrationConfig defaultBigMapRegistrationConfig();
+
 BigMapGeometry registerBigMap(
     const cv::Mat& frame,
     const std::vector<std::shared_ptr<LayerReference>>& references,
     double timestamp_seconds,
+    BigMapRegistrationStats* stats = nullptr
+);
+
+BigMapGeometry registerBigMapWithConfig(
+    const cv::Mat& frame,
+    const std::vector<std::shared_ptr<LayerReference>>& references,
+    double timestamp_seconds,
+    const BigMapRegistrationConfig& config,
     BigMapRegistrationStats* stats = nullptr
 );
 
