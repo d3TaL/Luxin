@@ -161,13 +161,13 @@ class PurePythonCommonTests(unittest.TestCase):
         deduped = common.dedupe_upright_keypoints(kps)
         # First 3 collapse to 1 (response 0.8) + 20 unique points = 21
         self.assertEqual(len(deduped), 21)
-        self.assertEqual(max(k.response for k in deduped if k.octave == 1), 0.8)
+        self.assertAlmostEqual(max(k.response for k in deduped if k.octave == 1), 0.8, places=6)
 
         # All 21 points fall in top-left cell (0,0) of a 1600x800 frame under 16x8 grid (cell is 100x100)
         bucketed = common.bucket_keypoints(deduped, width=1600, height=800, grid_cols=16, grid_rows=8, max_per_cell=12)
         self.assertEqual(len(bucketed), 12)
         self.assertGreaterEqual(bucketed[0].response, bucketed[-1].response)
-        self.assertEqual(bucketed[0].response, 0.05 * 19)
+        self.assertAlmostEqual(bucketed[0].response, 0.05 * 19, places=6)
 
     def test_bigmap_quality_accepted_boundaries(self):
         self.assertTrue(common.bigmap_quality_accepted(12, 40, 2.5, 14400, 288000, 2000, 1440))

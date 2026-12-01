@@ -118,25 +118,32 @@ def kmeans_numpy(
     else:
         train = arr
 
-    # k-means++ initialization on training subset
+    # Greedy k-means++ initialization on training subset
     centroids = np.empty((k, d), dtype=np.float32)
     first = int(rng.integers(0, len(train)))
     centroids[0] = train[first]
     train_norm2 = (train ** 2).sum(axis=1)
     c0_norm2 = float((centroids[0] ** 2).sum())
     min_d2 = np.maximum(0.0, train_norm2 + c0_norm2 - 2.0 * (train @ centroids[0]))
+    n_local_trials = 2 + int(np.log(max(k, 2)))
     for ci in range(1, k):
         total = float(min_d2.sum())
         if total <= 1e-12:
             centroids[ci] = train[int(rng.integers(0, len(train)))]
+            c_norm2 = float((centroids[ci] ** 2).sum())
+            d2 = np.maximum(0.0, train_norm2 + c_norm2 - 2.0 * (train @ centroids[ci]))
+            np.minimum(min_d2, d2, out=min_d2)
         else:
             probs = min_d2.astype(np.float64)
             probs /= probs.sum()
-            chosen = int(rng.choice(len(train), p=probs))
-            centroids[ci] = train[chosen]
-        c_norm2 = float((centroids[ci] ** 2).sum())
-        d2 = np.maximum(0.0, train_norm2 + c_norm2 - 2.0 * (train @ centroids[ci]))
-        np.minimum(min_d2, d2, out=min_d2)
+            candidates = rng.choice(len(train), size=n_local_trials, p=probs)
+            cand_vecs = train[candidates]
+            cand_norm2 = (cand_vecs ** 2).sum(axis=1)[:, None]
+            cand_d2 = np.maximum(0.0, cand_norm2 + train_norm2[None, :] - 2.0 * (cand_vecs @ train.T))
+            cand_min_d2 = np.minimum(min_d2[None, :], cand_d2)
+            best_idx = int(np.argmin(cand_min_d2.sum(axis=1)))
+            centroids[ci] = cand_vecs[best_idx]
+            min_d2 = cand_min_d2[best_idx]
 
     for _ in range(iters):
         c_norm2 = (centroids ** 2).sum(axis=1)
@@ -148,8 +155,11 @@ def kmeans_numpy(
         non_empty = counts > 0
         new_c[non_empty] /= counts[non_empty, None]
         if not np.all(non_empty):
+            pt_dist = dists[np.arange(len(train)), labels].copy()
             for empty_id in np.flatnonzero(~non_empty):
-                new_c[empty_id] = train[int(rng.integers(0, len(train)))]
+                far_idx = int(np.argmax(pt_dist))
+                new_c[empty_id] = train[far_idx]
+                pt_dist[far_idx] = -1.0
         if normalize_centroids:
             norms = np.linalg.norm(new_c, axis=1, keepdims=True)
             new_c /= np.maximum(norms, 1e-12)
