@@ -15,4 +15,7 @@ struct BigMapSignal {
 // Full-screen landscape BGR or grayscale. Unsupported input produces no detection.
 BigMapSignal detectBigMap(const cv::Mat& bgr_or_gray);
 
+// Same left-strip UI gate for 4-channel RGBA buffers; crops before RGBA->gray conversion.
+BigMapSignal detectBigMapRgba(const cv::Mat& rgba);
+
 } // namespace luxin

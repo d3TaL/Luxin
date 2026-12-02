@@ -950,7 +950,10 @@ class CaptureService : Service() {
                                 }
                             }
                               val idleStart = SystemClock.elapsedRealtime()
-                              delay(if (pipeline) 1L else LiveTrackingCadence.delayMs(screenMode, SystemClock.elapsedRealtime() - loopStart))
+                              delay(
+                                  if (pipeline) LiveTrackingCadence.motionDelayMs(idleStart - loopStart)
+                                  else LiveTrackingCadence.delayMs(screenMode, idleStart - loopStart)
+                              )
                               idleMs = SystemClock.elapsedRealtime() - idleStart
                             continue
                         }

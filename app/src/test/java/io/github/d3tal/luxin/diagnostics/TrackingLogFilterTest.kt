@@ -26,15 +26,19 @@ class TrackingLogFilterTest {
         assertTrue(TrackingLogFilter.sanitize(capture(draw),pid)!!.endsWith(draw))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result outcome=discarded absReason=bridge_failed"), pid)!!.endsWith("absReason=bridge_failed"))
         val absTimings = "BigMapMotion stage=abs_result tsNs=815123456789 outcome=initial absReason=continuous mode=found " +
-            "jumpPx=0.000000 conflicts=0 chainEpoch=7 features=120.5 match=3400.2 validate=15.1 keypoints=4321 searchMs=3535.8"
+            "searchMode=local jumpPx=0.000000 conflicts=0 chainEpoch=7 features=120.5 match=3400.2 validate=15.1 keypoints=4321 searchMs=3535.8"
         assertTrue(TrackingLogFilter.sanitize(native(absTimings), pid)!!.endsWith(absTimings))
+        assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=local_fallback"), pid)!!.contains("searchMode=local_fallback"))
+        assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=lost reason=local_failures"), pid)!!.contains("reason=local_failures"))
+        val unsafeSearch = TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=secret"), pid)
+        assertNull(unsafeSearch)
         for (stage in listOf("abs_request", "abs_result", "abs_apply", "abs_conflict", "lost"))
             assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=$stage outcome=suspect jumpPx=150 conflicts=1"), pid)!!.contains("stage=$stage"))
         val control = "BigMapMotion stage=control roi=0 outcome=unverifiable screenFixed=0 coverage=1 " +
             "warpedResidual=6.7 fixedResidual=18.5 warpedFrac=0.05 fixedFrac=0.26 " +
             "staticLatchFrames=2 staticReleaseFrames=0 latchReason=static_latch_pending"
         assertTrue(TrackingLogFilter.sanitize(native(control), pid)!!.endsWith(control))
-        assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=4.10.0"), pid)!!.contains("opencv=4.10.0"))
+        assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=4.10.0 threads=1"), pid)!!.contains("threads=1"))
         val unsafe = TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=/data/private uid=123 x=42 matrix=[1,0]"), pid)!!
         assertFalse(unsafe.contains("opencv=") || unsafe.contains("uid=") || unsafe.contains("x=") || unsafe.contains("matrix="))
     }

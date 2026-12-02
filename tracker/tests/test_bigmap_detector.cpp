@@ -51,10 +51,34 @@ void testSynthetic() {
     wrongGap(cv::Rect(88, 428, 24, 24)).setTo(20);
     cv::Mat(24, 24, CV_8U, const_cast<uint8_t*>(luxin::bigmap_templates::minus)).copyTo(wrongGap(cv::Rect(88, 458, 24, 24)));
     require(!detectBigMap(wrongGap).detected, "wrong vertical separation detected");
-    for (int h : {480, 1080, 1440}) {
+    for (int h : {480, 1080, 1220, 1440}) {
         cv::Mat scaled;
         cv::resize(fixture(), scaled, cv::Size(h * 13 / 6, h), 0, 0, cv::INTER_LINEAR);
         require(detectBigMap(scaled).detected, "scaled slider not detected");
+        cv::Mat scaled_rgba;
+        cv::cvtColor(scaled, scaled_rgba, cv::COLOR_GRAY2RGBA);
+        require(luxin::detectBigMapRgba(scaled_rgba).detected, "scaled RGBA slider not detected");
+    }
+    {
+        cv::Mat shifted_rgba;
+        cv::cvtColor(fixture(true, true, true, 30), shifted_rgba, cv::COLOR_GRAY2RGBA);
+        require(luxin::detectBigMapRgba(shifted_rgba).detected, "shifted RGBA slider not detected");
+        require(!luxin::detectBigMapRgba(fixture()).detected, "RGBA detector rejected non-RGBA input");
+        cv::Mat bgr;
+        cv::cvtColor(fixture(), bgr, cv::COLOR_GRAY2BGR);
+        require(!luxin::detectBigMapRgba(bgr).detected, "RGBA detector rejected BGR input");
+        require(!luxin::detectBigMapRgba(cv::Mat(1440, 720, CV_8UC4, cv::Scalar(20, 20, 20, 255))).detected,
+                "RGBA detector rejected portrait input");
+        cv::Mat hi_gray;
+        cv::resize(fixture(), hi_gray, cv::Size(3120, 1440), 0, 0, cv::INTER_LINEAR);
+        cv::Mat hi_rgba;
+        cv::cvtColor(hi_gray, hi_rgba, cv::COLOR_GRAY2RGBA);
+        luxin::motion::MotionUiGuard hi_guard;
+        require(hi_guard.check(hi_rgba, true), "3120x1440 RGBA gate confirmed");
+        hi_rgba(cv::Rect(1200, 100, 1000, 800)).setTo(cv::Scalar(5, 9, 13, 255));
+        require(hi_guard.check(hi_rgba, false), "3120x1440 cache accepts changes outside UI strip");
+        hi_rgba(cv::Rect(176, 536, 48, 48)).setTo(cv::Scalar(20, 20, 20, 255));
+        require(!hi_guard.check(hi_rgba, false), "3120x1440 cache miss re-evaluates disappeared cue");
     }
     cv::Mat brighter;
     fixture().convertTo(brighter, CV_8U, 0.85, 25);

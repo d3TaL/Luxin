@@ -59,6 +59,22 @@ bool validCrop(const luxin::MinimapSpec& spec, int width, int height) {
     return cx >= pad && cy >= pad && cx + pad <= width && cy + pad <= height;
 }
 
+void ensureOpenCvThreadLimit() {
+    static std::once_flag once;
+    std::call_once(once, []() { cv::setNumThreads(1); });
+}
+
+struct BitmapPixelGuard {
+    JNIEnv* env = nullptr;
+    jobject bitmap = nullptr;
+    bool locked = false;
+    ~BitmapPixelGuard() {
+        if (locked && env && bitmap) {
+            AndroidBitmap_unlockPixels(env, bitmap);
+        }
+    }
+};
+
 bool bitmapToBgrMat(JNIEnv* env, jobject bitmap, cv::Mat& out_bgr) {
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) < 0) {
@@ -385,13 +401,22 @@ JNIEXPORT jboolean JNICALL
 Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeIsBigMap(
     JNIEnv* env, jobject /*thiz*/, jobject bitmap
 ) {
+    ensureOpenCvThreadLimit();
     try {
-        cv::Mat bgr;
-        if (!bitmapToBgrMat(env, bitmap, bgr)) {
+        AndroidBitmapInfo info;
+        if (!bitmap || AndroidBitmap_getInfo(env, bitmap, &info) < 0 ||
+            info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
             env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Cannot read scene bitmap");
             return JNI_FALSE;
         }
-        return luxin::detectBigMap(bgr).detected ? JNI_TRUE : JNI_FALSE;
+        void* pixels = nullptr;
+        if (AndroidBitmap_lockPixels(env, bitmap, &pixels) < 0 || !pixels) {
+            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Cannot read scene bitmap");
+            return JNI_FALSE;
+        }
+        BitmapPixelGuard guard{env, bitmap, true};
+        cv::Mat rgba(static_cast<int>(info.height), static_cast<int>(info.width), CV_8UC4, pixels, info.stride);
+        return luxin::detectBigMapRgba(rgba).detected ? JNI_TRUE : JNI_FALSE;
     } catch (const std::exception& e) {
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
         return JNI_FALSE;
@@ -404,13 +429,14 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeCreate(
     jobject /*thiz*/,
     jdouble unit_scale
 ) {
+    ensureOpenCvThreadLimit();
     auto* ctx = new NativeTrackerContext();
     if (std::isfinite(unit_scale) && unit_scale > 0.0) {
         ctx->unit_scale_override = unit_scale;
         ctx->unit_scale = unit_scale;
     }
     ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, ctx->unit_scale);
-    LOGI("BigMapMotion stage=init opencv=%s",cv::getVersionString().c_str());
+    LOGI("BigMapMotion stage=init opencv=%s threads=%d", cv::getVersionString().c_str(), cv::getNumThreads());
     return reinterpret_cast<jlong>(ctx);
 }
 

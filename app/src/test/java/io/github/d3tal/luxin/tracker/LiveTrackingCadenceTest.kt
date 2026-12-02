@@ -42,6 +42,17 @@ class LiveTrackingCadenceTest {
     }
 
     @Test
+    fun motionDelayMsCapsMotionLoopAt20Fps() {
+        assertEquals(50L, LiveTrackingCadence.MOTION_BIG_MAP_PERIOD_MS)
+        assertEquals(50L, LiveTrackingCadence.motionDelayMs(0L))
+        assertEquals(30L, LiveTrackingCadence.motionDelayMs(20L))
+        assertEquals(1L, LiveTrackingCadence.motionDelayMs(49L))
+        assertEquals(1L, LiveTrackingCadence.motionDelayMs(50L))
+        assertEquals(1L, LiveTrackingCadence.motionDelayMs(100L))
+        assertEquals(50L, LiveTrackingCadence.motionDelayMs(-10L))
+    }
+
+    @Test
     fun keepBigMapAnchorAcceptsFreshAnchorForBigMapAndPending() {
         val anchorNs = 5_000_000_000L
         // Immediate poll at same timestamp

@@ -15,8 +15,7 @@ public:
             cv::norm(rgba(area),reference,cv::NORM_INF)==0) return true;
         reference.release();
         if (rgba.empty()) return false;
-        cv::Mat bgr; cv::cvtColor(rgba,bgr,cv::COLOR_RGBA2BGR);
-        const auto hit=detectBigMap(bgr);
+        const auto hit = detectBigMapRgba(rgba);
         if (!hit.detected) return false;
         const double sy=rgba.rows/720., sx=rgba.cols/double(cvRound(rgba.cols/sy));
         const auto tl=cv::Point(0,cvFloor(201*sy)-2);

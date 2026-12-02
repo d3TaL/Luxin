@@ -4,6 +4,7 @@ import java.util.ArrayDeque
 
 object LiveTrackingCadence {
     const val BIG_MAP_PERIOD_MS = 67L
+    const val MOTION_BIG_MAP_PERIOD_MS = 50L
     const val DEFAULT_PERIOD_MS = 500L
     const val MAX_ANCHOR_AGE_NS = 1_000_000_000L
 
@@ -15,6 +16,10 @@ object LiveTrackingCadence {
     fun delayMs(screenMode: String, elapsedMs: Long): Long {
         val period = periodMs(screenMode)
         return (period - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1L)
+    }
+
+    fun motionDelayMs(elapsedMs: Long): Long {
+        return (MOTION_BIG_MAP_PERIOD_MS - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1L)
     }
 
     fun keepBigMapAnchor(
