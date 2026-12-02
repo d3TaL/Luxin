@@ -442,7 +442,7 @@ Pose changeUnits(Pose p, double x, double y) {
 }
 constexpr int64_t ms = 1000000;
 constexpr int64_t kBridge = 600 * ms, kHistory = 5000 * ms, kRetain = kHistory;
-constexpr int kFailures = 8;
+constexpr int kFailures = 8, kLocalFailuresToLost = 3;
 constexpr int64_t kRefresh = 2000 * ms, kRetry = 1500 * ms, kIndependent = 1000 * ms;
 constexpr double kSlow = 1, kPathBudget = 2400, kZoomBudget = 3;
 constexpr double kSmall = 15, kLarge = 120, kScaleJump = .05, kAgree = 20, kTau = .15;
@@ -470,7 +470,7 @@ struct Epoch {
     Masks masks;
     Pose chain = Pose::eye(), previous = Pose::eye();
     int64_t good_ts = -1, previous_dt = 0, request_ts = -1, abs_ts = -1;
-    int failures = 0, blend_frames = 0, fallback_streak = 0;
+    int failures = 0, blend_frames = 0, fallback_streak = 0, local_failures = 0;
     bool urgent = false;
     bool budget_was_exceeded = false;
     double path = 0, zoom = 0, abs_path = 0, abs_zoom = 0;
@@ -642,14 +642,36 @@ struct BigMapMotionSession::State {
             worker = launch(std::move(owned), refs, ts * 1e-9);
         } else {
             cv::Mat owned = !full_gray.empty() ? std::move(full_gray) : frame.clone();
+            std::optional<BigMapRegistrationHint> hint;
+            if (e.applied && connected && !bound_space.empty() && !e.overBudget() &&
+                e.local_failures < kLocalFailuresToLost) {
+                const Pose predicted = e.chain * *e.applied;
+                if (validSimilarity(predicted)) {
+                    const double scale = scaleOf(predicted);
+                    if (std::isfinite(scale) && scale > 1e-6) {
+                        const Pose inv = predicted.inv();
+                        const auto center = project(inv, {e.size.width * 0.5, e.size.height * 0.5});
+                        if (std::isfinite(center.x) && std::isfinite(center.y)) {
+                            BigMapRegistrationHint h;
+                            h.space = bound_space;
+                            h.center_x = center.x;
+                            h.center_y = center.y;
+                            h.scale = scale;
+                            hint = std::move(h);
+                        }
+                    }
+                }
+            }
             auto stats = std::make_shared<WorkerStats>();
             worker_stats = stats;
-            worker = std::async(std::launch::async, [owned = std::move(owned), refs, t = ts * 1e-9, stats] {
+            worker = std::async(std::launch::async, [owned = std::move(owned), refs, t = ts * 1e-9, stats, hint = std::move(hint)] {
 #ifdef __linux__
                 setpriority(PRIO_PROCESS, 0, 10); // current worker thread, best effort
 #endif
                 const auto start = Clock::now();
-                auto geometry = registerBigMap(owned, refs, t, &stats->reg);
+                auto geometry = registerBigMapWithConfig(
+                    owned, refs, t, defaultBigMapRegistrationConfig(), &stats->reg, hint ? &*hint : nullptr
+                );
                 stats->search_ms = elapsed(start);
                 return geometry;
             });
@@ -698,46 +720,26 @@ struct BigMapMotionSession::State {
         e.abs_zoom = sample.zoom;
         return true;
     }
-    void collect(const cv::Mat &gray, int64_t ts, BigMapMotionStats &out) {
-        if (!worker.valid() || worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-            return;
-        auto snap = std::move(snapshot);
-        snapshot.reset();
-        auto ws = std::move(worker_stats);
-        worker_stats.reset();
-        BigMapGeometry a;
-        try {
-            a = worker.get();
-        } catch (const std::exception &) {
-            out.absolute = "search_failed";
-            out.abs_reason = "search_failed";
-            return;
-        }
-        if (ws) {
-            out.abs_registration = ws->reg;
-            out.abs_search_ms = ws->search_ms;
-        }
-        out.abs_mode = a.mode == "found" ? "found" : a.mode == "ambiguous" ? "ambiguous" :
-                       a.mode == "rejected" ? "rejected" : "none";
-        out.absolute = "discarded";
-        if (!snap) { out.abs_reason = "epoch_mismatch"; return; }
-        if (a.mode != "found") { out.abs_reason = "not_found"; return; }
+    bool collectResult(const cv::Mat &gray, int64_t ts, const std::optional<Snapshot> &snap,
+                       const BigMapGeometry &a, BigMapMotionStats &out) {
+        if (!snap) { out.abs_reason = "epoch_mismatch"; return false; }
+        if (a.mode != "found") { out.abs_reason = "not_found"; return false; }
         if (a.timestamp_seconds != snap->ts * 1e-9 || a.frame_width != e.size.width || a.frame_height != e.size.height) {
-            out.abs_reason = "frame_mismatch"; return;
+            out.abs_reason = "frame_mismatch"; return false;
         }
-        if (ts <= snap->ts || ts - snap->ts > kRetain) { out.abs_reason = "retain_expired"; return; }
+        if (ts <= snap->ts || ts - snap->ts > kRetain) { out.abs_reason = "retain_expired"; return false; }
         out.abs_reason = "invalid";
         if (a.space.empty() ||
             a.reference.empty() || a.inliers < kMin || a.matches < a.inliers ||
             !(a.support >= 0 && a.support <= 1) || !std::isfinite(a.error_px) || a.error_px < 0 ||
             a.matrix.type() != CV_64F || a.matrix.size() != cv::Size(3, 2))
-            return;
+            return false;
         Pose abs = Pose::eye();
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 3; ++j)
                 abs(i, j) = a.matrix.at<double>(i, j);
         if (!validSimilarity(abs))
-            return;
+            return false;
         if (!bound_space.empty() && bound_space != a.space) {
             invalidate(false);
             out.bridge = false;
@@ -745,26 +747,25 @@ struct BigMapMotionSession::State {
             out.step.reason = "space_change";
             out.absolute = "space_change";
             out.abs_reason = "space_change";
-            return;
+            return false;
         }
         auto it =
             std::find_if(e.history.begin(), e.history.end(), [&](const Sample &s) { return s.ts == snap->ts; });
         if (snap->epoch == epoch && snap->connected && it != e.history.end() && e.good_ts == ts) {
             out.abs_reason = "continuous";
-            adopt(correction(it->chain, abs), a, *it, out);
-            return;
+            return adopt(correction(it->chain, abs), a, *it, out);
         }
         // No continuous chain. A fresh snapshot-to-current LK measurement is required;
         // never stamp the absolute result with the consumption time. Rebase only on success.
         auto bridge = track(snap->gray, gray, e.masks, prediction(ts - snap->ts, true), debug_points);
-        if (!bridge.ok) { out.abs_reason = "bridge_failed"; return; }
+        if (!bridge.ok) { out.abs_reason = "bridge_failed"; return false; }
         if (snap->epoch != epoch && snap->bound) {
-            if (!snap->expected) { out.abs_reason = "unbound_conflict"; return; }
+            if (!snap->expected) { out.abs_reason = "unbound_conflict"; return false; }
             const auto discrepancy = abs * snap->expected->inv();
             out.jump_3120 = maxTravel(discrepancy,e.size) * 3120. / e.size.width;
             if (out.jump_3120 > kLarge || std::abs(scaleOf(discrepancy)-1) > kScaleJump) {
                 out.abs_reason = "snapshot_conflict";
-                return;
+                return false;
             }
         }
         out.abs_reason = "measured_bridge";
@@ -772,7 +773,7 @@ struct BigMapMotionSession::State {
             // Retained history allows the normal conflict gate even after a dropout.
             const Sample s = *it;
             if (!adopt(correction(s.chain, abs), a, s, out))
-                return;
+                return false;
             e.chain = s.chain;
             e.path = s.path;
             e.zoom = s.zoom;
@@ -782,11 +783,10 @@ struct BigMapMotionSession::State {
         } else if (e.applied) {
             // A disconnected refresh must not bypass the existing conflict gate. With a
             // measured current chain, compare at NOW but keep the snapshot time/budget origin.
-            if (e.good_ts != ts) { out.abs_reason = "frame_mismatch"; return; }
+            if (e.good_ts != ts) { out.abs_reason = "frame_mismatch"; return false; }
             const Pose candidate = correction(e.chain, toFrame(bridge.work) * abs);
             // No chain sample at the snapshot: conservatively keep all prior budget charges.
-            adopt(candidate,a,Sample{snap->ts, {}, e.abs_path,e.abs_zoom},out);
-            return;
+            return adopt(candidate,a,Sample{snap->ts, {}, e.abs_path,e.abs_zoom},out);
         } else {
             // The old and new chains have no measured relation. No old D may cross this boundary.
             auto size = e.size;
@@ -800,6 +800,51 @@ struct BigMapMotionSession::State {
         e.failures = 0;
         out.step = bridge;
         out.bridge = true;
+        return true;
+    }
+    void collect(const cv::Mat &gray, int64_t ts, BigMapMotionStats &out) {
+        if (!worker.valid() || worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        auto snap = std::move(snapshot);
+        snapshot.reset();
+        auto ws = std::move(worker_stats);
+        worker_stats.reset();
+        const bool local_attempted = ws && ws->reg.local_attempted;
+        const bool local_succeeded = ws && ws->reg.local_succeeded;
+        BigMapGeometry a;
+        bool adopted = false;
+        try {
+            a = worker.get();
+            if (ws) {
+                out.abs_registration = ws->reg;
+                out.abs_search_ms = ws->search_ms;
+            }
+            out.abs_mode = a.mode == "found" ? "found" : a.mode == "ambiguous" ? "ambiguous" :
+                           a.mode == "rejected" ? "rejected" : "none";
+            out.absolute = "discarded";
+            adopted = collectResult(gray, ts, snap, a, out);
+        } catch (const std::exception &) {
+            out.absolute = "search_failed";
+            out.abs_reason = "search_failed";
+        }
+        if (local_attempted) {
+            if (local_succeeded || adopted) {
+                e.local_failures = 0;
+            } else if (snap && snap->epoch == epoch && e.applied) {
+                ++e.local_failures;
+                if (e.local_failures >= kLocalFailuresToLost) {
+                    out.lost = true;
+                    out.lost_reason = "local_failures";
+                    const auto frame_size = e.size;
+                    invalidate(false, true);
+                    bound_space.clear();
+                    e.size = frame_size;
+                    e.masks.prepare(gray.size());
+                    e.record(ts, gray);
+                    e.urgent = true;
+                }
+            }
+        }
     }
     BigMapSessionResult update(const cv::Mat &frame, const Refs &refs, int64_t ts, uint64_t gen,
                                BigMapMotionStats &out, bool rgba) {
@@ -871,9 +916,9 @@ struct BigMapMotionSession::State {
         }
         const auto before = epoch;
         collect(gray, ts, out);
-        if (before != epoch && !out.bridge)
+        if (before != epoch && !out.bridge && !out.lost)
             return r;
-        const bool adjacent = !previous_gray.empty() && out.step.ok && !out.bridge;
+        const bool adjacent = !out.lost && !previous_gray.empty() && out.step.ok && !out.bridge;
         const bool moving = adjacent && controlMoving(out.step.work, gray.size());
         for (size_t i = 0; i < kControls.size(); ++i) {
             auto &base = control_base[i];

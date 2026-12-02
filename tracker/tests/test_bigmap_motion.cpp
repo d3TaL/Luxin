@@ -7,6 +7,7 @@
 #include <sstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <opencv2/imgproc.hpp>
 
 namespace {
@@ -859,6 +860,145 @@ void lateAbsoluteResult(const Map &map) {
               "refresh result beyond 5 s rejected without moving pose");
     }
 }
+void localHintRefreshAndLoss() {
+    cv::Mat world(900, 3200, CV_8UC1);
+    cv::RNG rng(777);
+    rng.fill(world, cv::RNG::UNIFORM, 10, 240);
+    cv::Mat blurred;
+    cv::GaussianBlur(world, blurred, cv::Size(5, 5), 1.1);
+    world = blurred;
+    for (int i = 0; i < 240; ++i) {
+        cv::Point p(rng.uniform(0, 3200), rng.uniform(0, 900));
+        cv::Point q(rng.uniform(0, 3200), rng.uniform(0, 900));
+        cv::line(world, p, q, rng.uniform(15, 245), 2, cv::LINE_AA);
+    }
+
+    // Reference covers only left part [0..1050] of the textured world so panning right >1200 leaves all refs.
+    cv::Mat refGray = world(cv::Rect(0, 0, 1050, 900)).clone();
+    cv::Mat distantGray(900, 1050, CV_8UC1);
+    cv::RNG distRng(999);
+    distRng.fill(distantGray, cv::RNG::UNIFORM, 10, 240);
+    cv::GaussianBlur(distantGray, distantGray, cv::Size(5, 5), 1.1);
+    cv::Mat mask(refGray.size(), CV_8UC1, cv::Scalar(255));
+    auto refA = std::make_shared<LayerReference>("surf_A", "spaceA", "surface", refGray, mask, mask, 1.0, 0.0, 0.0);
+    auto distantA = std::make_shared<LayerReference>("dist_A", "spaceA", "surface", distantGray, mask, mask, 1.0, 30000.0, 30000.0);
+    auto otherB = std::make_shared<LayerReference>(
+        "other_B", "spaceB", "surface", cv::Mat(refGray.size(), CV_8UC1, cv::Scalar(120)), mask, mask, 1.0, 0.0, 0.0
+    );
+    BigMapMotionSession::Refs refs{otherB, refA, distantA};
+
+    const cv::Size hiSize(1560, 720);
+    const cv::Mat uiMask = bigMapGeometryMask(hiSize);
+    auto renderAt = [&](double wx, double wy) {
+        cv::Mat frame;
+        cv::Mat M = (cv::Mat_<double>(2, 3) << 2.0, 0.0, hiSize.width * 0.5 - 2.0 * wx,
+                                              0.0, 2.0, hiSize.height * 0.5 - 2.0 * wy);
+        cv::warpAffine(world, frame, M, hiSize, cv::INTER_LINEAR, cv::BORDER_REFLECT101);
+        frame.setTo(223, uiMask == 0);
+        return frame;
+    };
+
+    BigMapMotionSession session;
+    int64_t t = 0;
+    auto step = [&](const cv::Mat& f, int64_t dt = 33 * ms) {
+        t += dt;
+        BigMapMotionStats st;
+        auto res = session.update(f, refs, t, 1, &st);
+        return std::make_pair(res, st);
+    };
+    auto waitResult = [&](const cv::Mat& f) {
+        for (int i = 0; i < 160; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            auto [r, st] = step(f, 15 * ms);
+            if (std::string(st.absolute) != "none") {
+                return std::make_pair(r, st);
+            }
+        }
+        throw std::runtime_error("async Stage 4 search timed out");
+    };
+
+    // 1. Initial lock inside refA uses global search across all 3 refs.
+    const cv::Mat home = renderAt(520.0, 450.0);
+    auto [initReqRes, initReqSt] = step(home);
+    check(initReqSt.requested, "Stage 4 initial global request dispatched");
+    auto [lockedRes, lockedSt] = waitResult(home);
+    check(lockedRes.phase == "tracking" && std::string(lockedSt.absolute) == "initial" &&
+              !lockedSt.abs_registration.local_attempted &&
+              lockedSt.abs_registration.global_refs_checked == 3,
+          "Stage 4 initial lock uses global across all refs");
+
+    // 2. Refresh while tracking passes local hint and checks only the single overlapping same-space ref.
+    bool refreshRequested = false;
+    for (int i = 0; i < 80; ++i) {
+        auto [r, st] = step(home);
+        if (st.requested) {
+            refreshRequested = true;
+            break;
+        }
+    }
+    check(refreshRequested, "Stage 4 local refresh requested at 2s");
+    auto [localRes, localSt] = waitResult(home);
+    check(localRes.phase == "tracking" && std::string(localSt.absolute) == "blend_small" &&
+              localSt.abs_registration.local_attempted && localSt.abs_registration.local_succeeded &&
+              !localSt.abs_registration.global_fallback &&
+              localSt.abs_registration.local_refs_checked == 1,
+          "Stage 4 tracking refresh succeeds via local hint and prunes non-overlapping/other-space refs");
+
+    // 3. Smoothly pan outside refA [0..1050] into unmatched texture [1400..2600] while LK keeps tracking;
+    //    3 consecutive local+global failures must trigger LOST ("local_failures") and schedule global search.
+    double curX = 520.0;
+    for (int i = 0; i < 65; ++i) {
+        curX += 18.0; // reaches ~1690 (visible window ~[1300..2080], completely outside refA [0..1050])
+        auto [r, st] = step(renderAt(curX, 450.0));
+        check(st.step.ok, "pan outside ref remains LK-trackable");
+    }
+    const cv::Mat offRef = renderAt(curX, 450.0);
+    bool lostByLocalFailures = false;
+    int offFailures = 0;
+    for (int round = 0; round < 6 && !lostByLocalFailures; ++round) {
+        // Wait for any in-flight search started during panning to settle, or drive to next request.
+        bool req = false;
+        for (int i = 0; i < 90; ++i) {
+            auto [r, st] = step(offRef);
+            if (std::string(st.absolute) != "none" && st.abs_registration.local_attempted && !st.abs_registration.local_succeeded) {
+                ++offFailures;
+                if (st.lost && std::string(st.lost_reason) == "local_failures") {
+                    check(r.geometry.matrix.empty() && st.requested, "3rd local failure triggers LOST and immediate global request");
+                    lostByLocalFailures = true;
+                    break;
+                }
+            }
+            if (st.requested) {
+                req = true;
+                break;
+            }
+        }
+        if (lostByLocalFailures) break;
+        if (req) {
+            auto [r, st] = waitResult(offRef);
+            if (st.abs_registration.local_attempted && !st.abs_registration.local_succeeded) {
+                ++offFailures;
+            }
+            if (st.lost && std::string(st.lost_reason) == "local_failures") {
+                check(r.geometry.matrix.empty() && st.requested, "3rd consecutive local failure triggers LOST and requests global");
+                lostByLocalFailures = true;
+            }
+        }
+    }
+    check(lostByLocalFailures && offFailures == 3, "Stage 4 triggers LOST after 3 local failures while LK tracks");
+
+    // 4. Reacquire via global search after returning onto refA.
+    auto [recRes, recSt] = waitResult(offRef); // drain the just-dispatched global search on offRef first
+    check(!recSt.abs_registration.local_attempted, "post-LOST search skips local hint and runs global");
+    auto [homeReqR, homeReqSt] = step(home, 1600 * ms);
+    if (!homeReqSt.requested) {
+        for (int i = 0; i < 60 && !homeReqSt.requested; ++i) {
+            std::tie(homeReqR, homeReqSt) = step(home);
+        }
+    }
+    auto [reacqR, reacqSt] = waitResult(home);
+    check(reacqR.phase == "tracking" && !reacqSt.abs_registration.local_attempted, "global recovery succeeds after LOST");
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -907,6 +1047,7 @@ int main(int argc, char **argv) try {
     delayedPose(map);
     workerRace(map);
     lateAbsoluteResult(map);
+    localHintRefreshAndLoss();
     std::cout << "all-series max step corner (work px)=" << worst << '\n';
     std::cout << "PASS: " << checks << " checks\n";
     return 0;

@@ -39,6 +39,22 @@ struct BigMapRegistrationStats {
     int query_features = 0;
     int extraction_width = 0;
     int extraction_height = 0;
+    bool local_attempted = false;
+    bool local_succeeded = false;
+    bool global_fallback = false;
+    int local_refs_checked = 0;
+    int global_refs_checked = 0;
+};
+
+struct BigMapRegistrationHint {
+    std::string space;
+    double center_x = 0.0;
+    double center_y = 0.0;
+    double scale = 0.0; // original frame px per Kongying unit
+    double drift_margin_units = 200.0;
+    double window_scale = 1.5;
+    double scale_octaves = 1.5;
+    bool fallback_to_global = true;
 };
 
 enum class BigMapQueryPipeline {
@@ -77,7 +93,8 @@ BigMapGeometry registerBigMapWithConfig(
     const std::vector<std::shared_ptr<LayerReference>>& references,
     double timestamp_seconds,
     const BigMapRegistrationConfig& config,
-    BigMapRegistrationStats* stats = nullptr
+    BigMapRegistrationStats* stats = nullptr,
+    const BigMapRegistrationHint* hint = nullptr
 );
 
 } // namespace luxin

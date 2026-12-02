@@ -176,6 +176,102 @@ void testMultithreadedLayerReference(const cv::Mat& reference) {
     t3.join();
 }
 
+void testStage4LocalHintSearch(const cv::Mat& reference, const std::shared_ptr<LayerReference>& ref) {
+    cv::Mat frame3120;
+    cv::Mat T = (cv::Mat_<double>(2, 3) << 1.8, 0.0, 360.0, 0.0, 1.8, 80.0);
+    cv::warpAffine(reference, frame3120, T, cv::Size(3120, 1440));
+
+    BigMapRegistrationStats stGlobal;
+    auto gGlobal = registerBigMapWithConfig(frame3120, {ref}, 1.0, BigMapRegistrationConfig::vnext540(), &stGlobal);
+    REQUIRE(gGlobal.mode == "found");
+    REQUIRE(!stGlobal.local_attempted && !stGlobal.local_succeeded && !stGlobal.global_fallback);
+    REQUIRE(stGlobal.global_refs_checked == 1);
+
+    cv::Mat inv;
+    cv::invertAffineTransform(gGlobal.matrix, inv);
+    const double cx = inv.at<double>(0, 0) * 1560.0 + inv.at<double>(0, 1) * 720.0 + inv.at<double>(0, 2);
+    const double cy = inv.at<double>(1, 0) * 1560.0 + inv.at<double>(1, 1) * 720.0 + inv.at<double>(1, 2);
+    const double scale = std::hypot(gGlobal.matrix.at<double>(0, 0), gGlobal.matrix.at<double>(1, 0));
+
+    cv::Mat mask(reference.size(), CV_8UC1, cv::Scalar(255));
+    // Distant tile in the same space + identical appearance in another space (global would be ambiguous!).
+    auto distant = std::make_shared<LayerReference>("distant", "space", "surface", reference, mask, mask, 2.0, 20000.0, 20000.0);
+    auto otherSpace = std::make_shared<LayerReference>("other", "other_space", "surface", reference, mask, mask, 2.0, 1000.0, -400.0);
+    const std::vector<std::shared_ptr<LayerReference>> multiRefs{otherSpace, ref, distant};
+
+    // 1. Exact hint prunes both distant same-space ref and wrong-space ref.
+    BigMapRegistrationHint hint;
+    hint.space = "space";
+    hint.center_x = cx;
+    hint.center_y = cy;
+    hint.scale = scale;
+
+    BigMapRegistrationStats stLocal;
+    auto gLocal = registerBigMapWithConfig(frame3120, multiRefs, 2.0, BigMapRegistrationConfig::vnext540(), &stLocal, &hint);
+    REQUIRE(gLocal.mode == "found");
+    REQUIRE(gLocal.space == "space" && gLocal.reference == "test");
+    REQUIRE(stLocal.local_attempted && stLocal.local_succeeded && !stLocal.global_fallback);
+    REQUIRE(stLocal.local_refs_checked == 1 && stLocal.global_refs_checked == 0);
+    REQUIRE(equivalentBigMapGeometry(gGlobal, gLocal));
+
+    // 2. Drifted pose + scale within +-1.5 octaves still succeeds locally.
+    BigMapRegistrationHint drifted = hint;
+    drifted.center_x += 120.0;
+    drifted.center_y -= 90.0;
+    drifted.scale *= 1.35;
+    BigMapRegistrationStats stDrifted;
+    auto gDrifted = registerBigMapWithConfig(frame3120, multiRefs, 3.0, BigMapRegistrationConfig::vnext540(), &stDrifted, &drifted);
+    REQUIRE(gDrifted.mode == "found" && stDrifted.local_attempted && stDrifted.local_succeeded && !stDrifted.global_fallback);
+    REQUIRE(equivalentBigMapGeometry(gGlobal, gDrifted));
+
+    // 3. Scale outside +-1.5 octaves (4x off) fails local; reuses features for global fallback when allowed.
+    BigMapRegistrationHint badScale = hint;
+    badScale.scale = scale * 4.0;
+    badScale.fallback_to_global = false;
+    BigMapRegistrationStats stNoFallback;
+    auto gNoFallback = registerBigMapWithConfig(frame3120, {ref}, 4.0, BigMapRegistrationConfig::vnext540(), &stNoFallback, &badScale);
+    REQUIRE(gNoFallback.mode == "rejected");
+    REQUIRE(stNoFallback.local_attempted && !stNoFallback.local_succeeded && !stNoFallback.global_fallback);
+
+    badScale.fallback_to_global = true;
+    BigMapRegistrationStats stScaleFallback;
+    auto gScaleFallback = registerBigMapWithConfig(frame3120, {ref}, 5.0, BigMapRegistrationConfig::vnext540(), &stScaleFallback, &badScale);
+    REQUIRE(gScaleFallback.mode == "found");
+    REQUIRE(stScaleFallback.local_attempted && !stScaleFallback.local_succeeded && stScaleFallback.global_fallback);
+    REQUIRE(stScaleFallback.local_refs_checked == 1 && stScaleFallback.global_refs_checked == 1);
+    REQUIRE(equivalentBigMapGeometry(gGlobal, gScaleFallback));
+
+    // 4. Wrong-position hint falls back to global and checks all references.
+    BigMapRegistrationHint offMap = hint;
+    offMap.center_x = 20500.0;
+    offMap.center_y = 20500.0;
+    // Use a separate appearance for the distant tile or test against {ref, wrongPosOther} without ambiguity:
+    cv::Mat blankRef(reference.size(), CV_8UC1, cv::Scalar(128));
+    auto blankDist = std::make_shared<LayerReference>("blank_dist", "space", "surface", blankRef, mask, mask, 2.0, 20000.0, 20000.0);
+    BigMapRegistrationStats stPosFallback;
+    auto gPosFallback = registerBigMapWithConfig(frame3120, {ref, blankDist}, 6.0, BigMapRegistrationConfig::vnext540(), &stPosFallback, &offMap);
+    REQUIRE(gPosFallback.mode == "found" && gPosFallback.reference == "test");
+    REQUIRE(stPosFallback.local_attempted && !stPosFallback.local_succeeded && stPosFallback.global_fallback);
+    REQUIRE(stPosFallback.local_refs_checked == 1 && stPosFallback.global_refs_checked == 2);
+    REQUIRE(equivalentBigMapGeometry(gGlobal, gPosFallback));
+
+    // 5. Concurrent local-hinted and global searches on the same LayerReference.
+    std::thread tl1([&]() {
+        for (int i = 0; i < 4; ++i) {
+            BigMapRegistrationStats st;
+            auto g = registerBigMapWithConfig(frame3120, multiRefs, 10.0 + i, BigMapRegistrationConfig::vnext540(), &st, &hint);
+            REQUIRE(g.mode == "found" && st.local_succeeded);
+        }
+    });
+    std::thread tl2([&]() {
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(registerBigMap(frame3120, {ref}, 20.0 + i).mode == "found");
+        }
+    });
+    tl1.join();
+    tl2.join();
+}
+
 } // namespace
 
 int main() {
@@ -267,6 +363,7 @@ int main() {
     testStage3PresetsAndMinimapIsolation(reference, ref);
     testCoarseEightUnitsPerPxFrameRansac();
     testMultithreadedLayerReference(reference);
+    testStage4LocalHintSearch(reference, ref);
 
     std::cout << "big-map geometry tests passed\n";
 }

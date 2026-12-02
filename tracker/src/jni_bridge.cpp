@@ -211,9 +211,12 @@ static jstring motionUpdate(
              s.fallback_tried,s.fallback_ms,s.fallback_ok,s.fallback_inliers,s.fallback_matches,s.fallback_scale,stats.recovery_ms);
         if (stats.requested) LOGI("BigMapMotion stage=abs_request tsNs=%lld chainEpoch=%llu",(long long)timestamp_ns,(unsigned long long)stats.epoch);
         if (std::string(stats.absolute)!="none") {
-            LOGI("BigMapMotion stage=abs_result tsNs=%lld outcome=%s absReason=%s mode=%s jumpPx=%.6f conflicts=%u chainEpoch=%llu "
+            const char* search_mode = !stats.abs_registration.local_attempted
+                ? "global"
+                : (stats.abs_registration.global_fallback ? "local_fallback" : "local");
+            LOGI("BigMapMotion stage=abs_result tsNs=%lld outcome=%s absReason=%s mode=%s searchMode=%s jumpPx=%.6f conflicts=%u chainEpoch=%llu "
                  "features=%.1f match=%.1f validate=%.1f keypoints=%d searchMs=%.1f",
-                 (long long)timestamp_ns,stats.absolute,stats.abs_reason,stats.abs_mode,stats.jump_3120,
+                 (long long)timestamp_ns,stats.absolute,stats.abs_reason,stats.abs_mode,search_mode,stats.jump_3120,
                  stats.abs_conflicts,(unsigned long long)stats.epoch,
                  stats.abs_registration.features_ms,stats.abs_registration.matching_ms,
                  stats.abs_registration.validation_ms,stats.abs_registration.query_features,

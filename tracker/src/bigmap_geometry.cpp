@@ -124,7 +124,8 @@ BigMapGeometry registerBigMap(const cv::Mat& frame,
 
 BigMapGeometry registerBigMapWithConfig(const cv::Mat& frame,
     const std::vector<std::shared_ptr<LayerReference>>& references, double timestamp_seconds,
-    const BigMapRegistrationConfig& config, BigMapRegistrationStats* stats) {
+    const BigMapRegistrationConfig& config, BigMapRegistrationStats* stats,
+    const BigMapRegistrationHint* hint) {
     if (stats) *stats = {};
     using Clock = std::chrono::steady_clock;
     auto milliseconds = [](Clock::time_point start) {
@@ -202,79 +203,144 @@ BigMapGeometry registerBigMapWithConfig(const cv::Mat& frame,
     const auto ransac_space = is_vnext
         ? RansacErrorSpace::FramePixels
         : RansacErrorSpace::ReferenceMapUnits;
+    const double unit_scale = frame.rows / 1440.0;
 
-    std::vector<Candidate> candidates;
-    for (const auto& ref : references) {
-        if (!ref || !std::isfinite(ref->originX()) || !std::isfinite(ref->originY())) continue;
-        Registration reg;
-        const auto matchingStart = Clock::now();
-        const bool registered = ref->registerQuery(
-            points, descriptors, crop, frame.rows / 1440.0,
-            nullptr, 0, reg, 0.1, 6.0,
-            feat_space, ransac_space, config.ransac_reproj_px_1440
-        );
-        if (stats) stats->matching_ms += milliseconds(matchingStart);
-        if (!registered) continue;
-        const auto validationStart = Clock::now();
-        // Account for early-rejected candidates as well as accepted candidates.
-        struct ValidationTimer {
-            BigMapRegistrationStats* stats;
-            Clock::time_point start;
-            ~ValidationTimer() {
-                if (stats) stats->validation_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    auto evaluatePass = [&](const PositionFix* local_fix, double local_radius,
+                            double win_half_x, double win_half_y,
+                            double min_ratio, double max_ratio, int& refs_checked) -> BigMapGeometry {
+        std::vector<Candidate> candidates;
+        refs_checked = 0;
+        for (const auto& ref : references) {
+            if (!ref || !std::isfinite(ref->originX()) || !std::isfinite(ref->originY())) continue;
+            if (local_fix != nullptr) {
+                if (ref->space() != local_fix->space) continue;
+                const double ref_x0 = ref->originX();
+                const double ref_y0 = ref->originY();
+                const double ref_x1 = ref_x0 + ref->gray().cols * ref->unitsPerPx();
+                const double ref_y1 = ref_y0 + ref->gray().rows * ref->unitsPerPx();
+                if (ref_x1 < local_fix->x - win_half_x || ref_x0 > local_fix->x + win_half_x ||
+                    ref_y1 < local_fix->y - win_half_y || ref_y0 > local_fix->y + win_half_y) {
+                    continue;
+                }
             }
-        } validationTimer{stats, validationStart};
-        // Reject cheap failures before allocating/warping a full-frame context mask.
-        // The complete shared gate below remains authoritative for spatial quality.
-        if (!bigMapGeometryQualityAccepted(reg.inliers, reg.matches, reg.error_px,
-                double(frame.cols) * frame.rows, 1, frame.size())) continue;
-        std::vector<cv::Point2f> hull;
-        cv::convexHull(reg.inlier_points, hull);
-        const double area = cv::contourArea(hull);
-        cv::Mat visible;
-        cv::warpAffine(ref->contextMask(), visible, reg.matrix, frame.size(), cv::INTER_NEAREST | cv::WARP_INVERSE_MAP);
-        cv::bitwise_and(visible, crop.mask, visible);
-        const int visiblePixels = cv::countNonZero(visible);
-        if (!bigMapGeometryQualityAccepted(reg.inliers, reg.matches, reg.error_px,
-                area, visiblePixels, frame.size())) continue;
-        int supportedInliers = 0;
-        for (const auto& point : reg.inlier_points) {
-            const int x = cvRound(point.x), y = cvRound(point.y);
-            if (x >= 0 && y >= 0 && x < visible.cols && y < visible.rows && visible.at<uchar>(y, x))
-                ++supportedInliers;
+            ++refs_checked;
+            Registration reg;
+            const auto matchingStart = Clock::now();
+            const bool registered = ref->registerQuery(
+                points, descriptors, crop, unit_scale,
+                local_fix, local_radius, reg, min_ratio, max_ratio,
+                feat_space, ransac_space, config.ransac_reproj_px_1440
+            );
+            if (stats) stats->matching_ms += milliseconds(matchingStart);
+            if (!registered) continue;
+            const auto validationStart = Clock::now();
+            // Account for early-rejected candidates as well as accepted candidates.
+            struct ValidationTimer {
+                BigMapRegistrationStats* stats;
+                Clock::time_point start;
+                ~ValidationTimer() {
+                    if (stats) stats->validation_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                }
+            } validationTimer{stats, validationStart};
+            // Reject cheap failures before allocating/warping a full-frame context mask.
+            // The complete shared gate below remains authoritative for spatial quality.
+            if (!bigMapGeometryQualityAccepted(reg.inliers, reg.matches, reg.error_px,
+                    double(frame.cols) * frame.rows, 1, frame.size())) continue;
+            std::vector<cv::Point2f> hull;
+            cv::convexHull(reg.inlier_points, hull);
+            const double area = cv::contourArea(hull);
+            cv::Mat visible;
+            cv::warpAffine(ref->contextMask(), visible, reg.matrix, frame.size(), cv::INTER_NEAREST | cv::WARP_INVERSE_MAP);
+            cv::bitwise_and(visible, crop.mask, visible);
+            const int visiblePixels = cv::countNonZero(visible);
+            if (!bigMapGeometryQualityAccepted(reg.inliers, reg.matches, reg.error_px,
+                    area, visiblePixels, frame.size())) continue;
+            int supportedInliers = 0;
+            for (const auto& point : reg.inlier_points) {
+                const int x = cvRound(point.x), y = cvRound(point.y);
+                if (x >= 0 && y >= 0 && x < visible.cols && y < visible.rows && visible.at<uchar>(y, x))
+                    ++supportedInliers;
+            }
+            if (supportedInliers < reg.inliers * 0.8) continue;
+            const double support = std::min(1.0, area / visiblePixels);
+            cv::Mat inverse;
+            cv::invertAffineTransform(reg.matrix, inverse); // reference px -> original frame px
+            BigMapGeometry g = rejected;
+            g.mode = "found";
+            g.space = ref->space();
+            g.reference = ref->name(); // Diagnostic only: does not identify the selected floor.
+            g.matrix = inverse.clone();
+            for (int row = 0; row < 2; ++row) {
+                g.matrix.at<double>(row, 0) = inverse.at<double>(row, 0) / ref->unitsPerPx();
+                g.matrix.at<double>(row, 1) = inverse.at<double>(row, 1) / ref->unitsPerPx();
+                g.matrix.at<double>(row, 2) = (inverse.at<double>(row, 2) -
+                    inverse.at<double>(row, 0) * ref->originX() / ref->unitsPerPx() -
+                    inverse.at<double>(row, 1) * ref->originY() / ref->unitsPerPx());
+            }
+            if (!cv::checkRange(g.matrix)) continue;
+            g.inliers = reg.inliers;
+            g.matches = reg.matches;
+            g.error_px = reg.error_px;
+            g.support = support;
+            candidates.push_back({g, reg.inliers * std::sqrt(support) / (1.0 + reg.error_px)});
         }
-        if (supportedInliers < reg.inliers * 0.8) continue;
-        const double support = std::min(1.0, area / visiblePixels);
-        cv::Mat inverse;
-        cv::invertAffineTransform(reg.matrix, inverse); // reference px -> original frame px
-        BigMapGeometry g = rejected;
-        g.mode = "found";
-        g.space = ref->space();
-        g.reference = ref->name(); // Diagnostic only: does not identify the selected floor.
-        g.matrix = inverse.clone();
-        for (int row = 0; row < 2; ++row) {
-            g.matrix.at<double>(row, 0) = inverse.at<double>(row, 0) / ref->unitsPerPx();
-            g.matrix.at<double>(row, 1) = inverse.at<double>(row, 1) / ref->unitsPerPx();
-            g.matrix.at<double>(row, 2) = (inverse.at<double>(row, 2) -
-                inverse.at<double>(row, 0) * ref->originX() / ref->unitsPerPx() -
-                inverse.at<double>(row, 1) * ref->originY() / ref->unitsPerPx());
+        if (candidates.empty()) return rejected;
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+        for (size_t i = 1; i < candidates.size(); ++i) {
+            if (candidates[i].score >= candidates[0].score * 0.8 &&
+                !equivalentBigMapGeometry(candidates[0].geometry, candidates[i].geometry)) {
+                BigMapGeometry amb = rejected;
+                amb.mode = "ambiguous";
+                return amb;
+            }
         }
-        if (!cv::checkRange(g.matrix)) continue;
-        g.inliers = reg.inliers;
-        g.matches = reg.matches;
-        g.error_px = reg.error_px;
-        g.support = support;
-        candidates.push_back({g, reg.inliers * std::sqrt(support) / (1.0 + reg.error_px)});
+        return candidates[0].geometry;
+    };
+
+    if (hint != nullptr && !hint->space.empty() &&
+        std::isfinite(hint->center_x) && std::isfinite(hint->center_y) &&
+        std::isfinite(hint->scale) && hint->scale > 1e-6 &&
+        std::isfinite(hint->drift_margin_units) && hint->drift_margin_units >= 0.0 &&
+        std::isfinite(hint->window_scale) && hint->window_scale >= 1.0 &&
+        std::isfinite(hint->scale_octaves) && hint->scale_octaves > 0.0) {
+        const double half_w = frame.cols / (2.0 * hint->scale);
+        const double half_h = frame.rows / (2.0 * hint->scale);
+        const double local_radius = (hint->window_scale - 1.0) * half_w + hint->drift_margin_units;
+        const double win_half_x = half_w + local_radius;
+        const double win_half_y = half_h + local_radius;
+        const double octave_factor = std::exp2(hint->scale_octaves);
+        const double hint_ratio = hint->scale / unit_scale;
+        const double local_min_ratio = std::max(0.1, hint_ratio / octave_factor);
+        const double local_max_ratio = std::min(6.0, hint_ratio * octave_factor);
+
+        if (local_min_ratio < local_max_ratio) {
+            PositionFix local_fix;
+            local_fix.space = hint->space;
+            local_fix.x = hint->center_x;
+            local_fix.y = hint->center_y;
+            local_fix.scale = hint->scale;
+
+            int local_checked = 0;
+            auto local_res = evaluatePass(&local_fix, local_radius, win_half_x, win_half_y,
+                                          local_min_ratio, local_max_ratio, local_checked);
+            if (stats) {
+                stats->local_attempted = true;
+                stats->local_refs_checked = local_checked;
+            }
+            if (local_res.mode == "found") {
+                if (stats) stats->local_succeeded = true;
+                return local_res;
+            }
+            if (!hint->fallback_to_global) {
+                return local_res;
+            }
+            if (stats) stats->global_fallback = true;
+        }
     }
-    if (candidates.empty()) return rejected;
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
-    for (size_t i = 1; i < candidates.size(); ++i) {
-        if (candidates[i].score >= candidates[0].score * 0.8 &&
-            !equivalentBigMapGeometry(candidates[0].geometry, candidates[i].geometry)) {
-            rejected.mode = "ambiguous";
-            return rejected;
-        }
-    }
-    return candidates[0].geometry;
+
+    int global_checked = 0;
+    auto global_res = evaluatePass(nullptr, 0.0, 0.0, 0.0, 0.1, 6.0, global_checked);
+    if (stats) stats->global_refs_checked = global_checked;
+    return global_res;
 }
 } // namespace luxin

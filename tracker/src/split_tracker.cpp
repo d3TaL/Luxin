@@ -455,35 +455,52 @@ bool LayerReference::registerQuery(
     const std::vector<cv::Point2f>* active_points = &ref_points;
     std::vector<cv::Point2f> cand_points;
     cv::Mat cand_descriptors;
+    double cx = 0.0;
+    double cy = 0.0;
+    double rx = 0.0;
+    double ry = 0.0;
+    bool use_local_bf = false;
+    bool filter_flann_window = false;
 
     if (hint != nullptr) {
-        const double cx = (hint->x - ox_) / upp_;
-        const double cy = (hint->y - oy_) / upp_;
-        const double max_dim = static_cast<double>(std::max(mm.gray.rows, mm.gray.cols));
-        const double r = (max_dim / (2.0 * hint->scale) + radius) / upp_;
+        if (!std::isfinite(hint->x) || !std::isfinite(hint->y) ||
+            !std::isfinite(hint->scale) || hint->scale <= 1e-6 ||
+            !std::isfinite(radius) || radius < 0.0) {
+            return false;
+        }
+        cx = (hint->x - ox_) / upp_;
+        cy = (hint->y - oy_) / upp_;
+        rx = (static_cast<double>(mm.gray.cols) / (2.0 * hint->scale) + radius) / upp_;
+        ry = (static_cast<double>(mm.gray.rows) / (2.0 * hint->scale) + radius) / upp_;
 
         std::vector<int> keep_indices;
         keep_indices.reserve(ref_points.size());
         for (size_t i = 0; i < ref_points.size(); ++i) {
-            if (std::abs(ref_points[i].x - cx) <= r && std::abs(ref_points[i].y - cy) <= r) {
+            if (std::abs(ref_points[i].x - cx) <= rx && std::abs(ref_points[i].y - cy) <= ry) {
                 keep_indices.push_back(static_cast<int>(i));
             }
         }
         if (keep_indices.size() < 2) {
             return false;
         }
-        cand_points.reserve(keep_indices.size());
-        cand_descriptors.create(static_cast<int>(keep_indices.size()), ref_descriptors.cols, ref_descriptors.type());
-        for (size_t k = 0; k < keep_indices.size(); ++k) {
-            int idx = keep_indices[k];
-            cand_points.push_back(ref_points[idx]);
-            ref_descriptors.row(idx).copyTo(cand_descriptors.row(static_cast<int>(k)));
+        constexpr size_t kLocalBfMaxDescriptors = 1024;
+        if (keep_indices.size() <= kLocalBfMaxDescriptors || !ref_matcher) {
+            cand_points.reserve(keep_indices.size());
+            cand_descriptors.create(static_cast<int>(keep_indices.size()), ref_descriptors.cols, ref_descriptors.type());
+            for (size_t k = 0; k < keep_indices.size(); ++k) {
+                const int idx = keep_indices[k];
+                cand_points.push_back(ref_points[idx]);
+                ref_descriptors.row(idx).copyTo(cand_descriptors.row(static_cast<int>(k)));
+            }
+            active_points = &cand_points;
+            use_local_bf = true;
+        } else {
+            filter_flann_window = true;
         }
-        active_points = &cand_points;
     }
 
     std::vector<std::vector<cv::DMatch>> pairs;
-    if (hint != nullptr) {
+    if (use_local_bf) {
         cv::BFMatcher local_matcher(cv::NORM_L2);
         local_matcher.knnMatch(query_descriptors, cand_descriptors, pairs, 2);
     } else if (ref_matcher) {
@@ -497,6 +514,12 @@ bool LayerReference::registerQuery(
     good.reserve(pairs.size());
     for (const auto& p : pairs) {
         if (p.size() == 2 && p[0].distance < 0.8f * p[1].distance) {
+            if (filter_flann_window) {
+                const auto& rp = ref_points[p[0].trainIdx];
+                if (std::abs(rp.x - cx) > rx || std::abs(rp.y - cy) > ry) {
+                    continue;
+                }
+            }
             good.push_back(p[0]);
         }
     }
