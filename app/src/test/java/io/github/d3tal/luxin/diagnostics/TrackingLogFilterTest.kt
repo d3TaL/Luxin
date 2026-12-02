@@ -30,8 +30,8 @@ class TrackingLogFilterTest {
         assertTrue(TrackingLogFilter.sanitize(native(absTimings), pid)!!.endsWith(absTimings))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=local_fallback"), pid)!!.contains("searchMode=local_fallback"))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=lost reason=local_failures"), pid)!!.contains("reason=local_failures"))
-        val unsafeSearch = TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=secret"), pid)
-        assertNull(unsafeSearch)
+        val unsafeSearch = TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=secret"), pid)!!
+        assertFalse(unsafeSearch.contains("searchMode"))
         for (stage in listOf("abs_request", "abs_result", "abs_apply", "abs_conflict", "lost"))
             assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=$stage outcome=suspect jumpPx=150 conflicts=1"), pid)!!.contains("stage=$stage"))
         val control = "BigMapMotion stage=control roi=0 outcome=unverifiable screenFixed=0 coverage=1 " +
