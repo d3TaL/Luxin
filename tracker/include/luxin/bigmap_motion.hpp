@@ -1,6 +1,7 @@
 #pragma once
 
 #include "luxin/bigmap_session.hpp"
+#include "luxin/pack_v2.hpp"
 
 #include <array>
 #include <cstdint>
@@ -63,6 +64,7 @@ class BigMapMotionSession {
     // Frame timestamp is monotonic capture time (ns); generation is monotonic across restarts.
     // Call reset on pause, reference mutation and external map invalidation, even within a generation.
     void reset();
+    void setPackV2(std::shared_ptr<const PackV2> pack);
     BigMapSessionResult update(const cv::Mat &frame, const Refs &refs, int64_t timestamp_ns,
                                uint64_t generation, BigMapMotionStats *stats = nullptr,
                                 bool debug_points = false, bool rgba = false);

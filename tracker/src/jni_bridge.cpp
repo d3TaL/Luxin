@@ -3,6 +3,7 @@
 #include "luxin/bigmap_geometry.hpp"
 #include "luxin/bigmap_session.hpp"
 #include "luxin/bigmap_motion.hpp"
+#include "luxin/pack_v2.hpp"
 #include "motion_rgba.hpp"
 #include "motion_ui_guard.hpp"
 
@@ -33,7 +34,9 @@ namespace {
 struct NativeTrackerContext {
     std::mutex mutex;
     std::vector<std::shared_ptr<luxin::LayerReference>> models;
+    std::shared_ptr<luxin::PackV2> pack_v2;
     std::unique_ptr<luxin::SplitTracker> tracker;
+    std::unique_ptr<luxin::MinimapTrackerV2> minimap_v2;
     luxin::BigMapSession bigmap{luxin::registerBigMap};
     luxin::BigMapMotionSession motion;
     luxin::motion::MotionUiGuard motion_ui;
@@ -467,9 +470,46 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeReset(
     if (ctx->tracker) {
         ctx->tracker->reset();
     }
+    if (ctx->minimap_v2) {
+        ctx->minimap_v2->reset();
+    }
     ctx->bigmap.reset();
     ctx->motion.reset();
     LOGI("BigMap stage=reset reason=tracker_reset");
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeLoadPackV2(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring jdirectory,
+    jstring jindex_file
+) {
+    auto* ctx = reinterpret_cast<NativeTrackerContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    const std::string dir = jstringToStd(env, jdirectory);
+    const std::string index_file = jindex_file ? jstringToStd(env, jindex_file) : "index_v2.bin";
+    try {
+        const auto load_start = DiagnosticClock::now();
+        auto pack = luxin::PackV2::open(dir, index_file);
+        if (!pack || !pack->isValid()) {
+            LOGE("Failed to open Pack v2 binary index");
+            return JNI_FALSE;
+        }
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        ctx->models.clear();
+        ctx->tracker.reset();
+        ctx->pack_v2 = std::move(pack);
+        ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, ctx->unit_scale);
+        ctx->bigmap.reset();
+        ctx->motion.setPackV2(ctx->pack_v2);
+        LOGI("BigMap stage=reset reason=reference_added nativeMs=%.1f", diagnosticMs(load_start));
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        LOGE("Exception in nativeLoadPackV2: %s", e.what());
+        return JNI_FALSE;
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -527,6 +567,11 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeAddLayerReferenceFro
             ref->prepareBigMapIndex();
         }
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (ctx->pack_v2) {
+            ctx->pack_v2.reset();
+            ctx->minimap_v2.reset();
+            ctx->motion.setPackV2(nullptr);
+        }
         ctx->models.push_back(std::move(ref));
         ctx->bigmap.reset();
         ctx->motion.reset();
@@ -602,7 +647,8 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->tracker || ctx->models.empty()) {
+        const bool use_v2 = (ctx->pack_v2 && ctx->pack_v2->isValid());
+        if (!use_v2 && (!ctx->tracker || ctx->models.empty())) {
             return env->NewStringUTF("{\"error\":\"no reference models loaded\"}");
         }
         auto mm = luxin::MinimapCrop::fromBgrFrame(frame_bgr, spec, circles);
@@ -612,14 +658,20 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
             const double scale = ctx->unit_scale_override > 0.0
                 ? ctx->unit_scale_override : 0.75 * frame_bgr.rows / 1440.0;
             // Recreate only tracking state; shared reference models remain loaded.
-            ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, scale);
+            if (use_v2) {
+                ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, scale);
+            } else {
+                ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, scale);
+            }
             ctx->unit_scale = scale;
             ctx->frame_width = frame_bgr.cols;
             ctx->frame_height = frame_bgr.rows;
             ctx->last_spec = spec;
         }
         const auto update_start = DiagnosticClock::now();
-        auto res = ctx->tracker->update(mm, static_cast<double>(timestamp_s));
+        auto res = use_v2
+            ? ctx->minimap_v2->update(mm, static_cast<double>(timestamp_s))
+            : ctx->tracker->update(mm, static_cast<double>(timestamp_s));
         LOGI("BigMap stage=minimap frame=%dx%d mode=%s searchMode=%s inliers=%d nativeMs=%.1f",
             frame_bgr.cols, frame_bgr.rows, res.position_mode.c_str(), res.search_mode.c_str(),
             res.has_position ? res.position.inliers : 0, diagnosticMs(update_start));

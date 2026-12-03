@@ -541,6 +541,7 @@ using namespace motion;
 
 struct BigMapMotionSession::State {
     Launch launch;
+    std::shared_ptr<const PackV2> pack_v2;
     uint64_t epoch = 1, generation = 0;
     int64_t last_ts = -1;
     int64_t first_failure = -1;
@@ -619,7 +620,7 @@ struct BigMapMotionSession::State {
     }
     void request(const cv::Mat &frame, cv::Mat &full_gray, const cv::Mat &gray, const Refs &refs,
                  int64_t ts, bool connected, BigMapMotionStats &out, bool rgba) {
-        if (worker.valid() || refs.empty())
+        if (worker.valid() || (refs.empty() && (!pack_v2 || !pack_v2->isValid())))
             return;
         const bool slow = out.step.ok && maxTravel(out.step.work, gray.size()) <= kSlow;
         const int64_t age = ts - e.request_ts;
@@ -664,14 +665,17 @@ struct BigMapMotionSession::State {
             }
             auto stats = std::make_shared<WorkerStats>();
             worker_stats = stats;
-            worker = std::async(std::launch::async, [owned = std::move(owned), refs, t = ts * 1e-9, stats, hint = std::move(hint)] {
+            auto pack = pack_v2;
+            worker = std::async(std::launch::async, [owned = std::move(owned), refs, pack = std::move(pack), t = ts * 1e-9, stats, hint = std::move(hint)] {
 #ifdef __linux__
                 setpriority(PRIO_PROCESS, 0, 10); // current worker thread, best effort
 #endif
                 const auto start = Clock::now();
-                auto geometry = registerBigMapWithConfig(
-                    owned, refs, t, defaultBigMapRegistrationConfig(), &stats->reg, hint ? &*hint : nullptr
-                );
+                auto geometry = (pack && pack->isValid())
+                    ? pack->registerBigMap(owned, t, hint ? &*hint : nullptr, &stats->reg)
+                    : registerBigMapWithConfig(
+                        owned, refs, t, defaultBigMapRegistrationConfig(), &stats->reg, hint ? &*hint : nullptr
+                    );
                 stats->search_ms = elapsed(start);
                 return geometry;
             });
@@ -990,6 +994,10 @@ BigMapMotionSession::BigMapMotionSession(Launch launch) : state_(std::make_uniqu
 }
 BigMapMotionSession::~BigMapMotionSession() = default;
 void BigMapMotionSession::reset() {
+    state_->invalidate();
+}
+void BigMapMotionSession::setPackV2(std::shared_ptr<const PackV2> pack) {
+    state_->pack_v2 = std::move(pack);
     state_->invalidate();
 }
 BigMapSessionResult BigMapMotionSession::update(const cv::Mat &frame, const Refs &refs, int64_t timestamp_ns,

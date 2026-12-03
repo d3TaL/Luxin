@@ -344,3 +344,5 @@ BigMapGeometry registerBigMapWithConfig(const cv::Mat& frame,
     return global_res;
 }
 } // namespace luxin
+
+#include "pack_v2_impl.hpp"

@@ -1,10 +1,15 @@
 #include "luxin/bigmap_geometry.hpp"
+#include "luxin/pack_v2.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <thread>
+#include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 
 using namespace luxin;
@@ -364,6 +369,251 @@ int main() {
     testCoarseEightUnitsPerPxFrameRansac();
     testMultithreadedLayerReference(reference);
     testStage4LocalHintSearch(reference, ref);
+
+    // Stage 6: Binary Pack v2 mmap + IVF/Hough global + spatial-chunk local + MinimapTrackerV2
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp_dir = fs::temp_directory_path() / "luxin_pack_v2_unit_test";
+        fs::remove_all(tmp_dir);
+        fs::create_directories(tmp_dir);
+
+        // Corrupt / missing file must safely return nullptr
+        REQUIRE(PackV2::open(tmp_dir.string()) == nullptr);
+        {
+            std::ofstream bad(tmp_dir / "index_v2.bin", std::ios::binary);
+            bad.write("BADMAGIC", 8);
+        }
+        REQUIRE(PackV2::open(tmp_dir.string()) == nullptr);
+
+        // Extract upright RootSIFT (bigmap) and standard SIFT (minimap) from synthetic reference (upp=2, origin=(1000,-400))
+        auto sift = cv::SIFT::create(0, 3, 0.02);
+        std::vector<cv::KeyPoint> raw_kps;
+        sift->detect(reference, raw_kps, mask);
+        auto ukps = dedupeUprightKeypoints(raw_kps);
+        cv::Mat bm_desc128;
+        sift->compute(reference, ukps, bm_desc128);
+        convertToRootSift(bm_desc128);
+
+        std::vector<cv::KeyPoint> mm_kps;
+        cv::Mat mm_desc128;
+        sift->detectAndCompute(reference, mask, mm_kps, mm_desc128);
+        REQUIRE(ukps.size() >= 100 && mm_kps.size() >= 100);
+
+        // Simple deterministic projection: first 64 components of RootSIFT, unit-L2 normalized, int8 quantized.
+        const uint32_t n_bm = static_cast<uint32_t>(ukps.size());
+        const uint32_t n_mm = static_cast<uint32_t>(mm_kps.size());
+        std::vector<float> pca_mean(128, 0.0f);
+        std::vector<float> pca_comp(64 * 128, 0.0f);
+        for (int i = 0; i < 64; ++i) pca_comp[i * 128 + i] = 1.0f;
+
+        const float q_scale = 127.0f;
+        std::vector<float> bm_pca(n_bm * 64);
+        std::vector<int8_t> bm_i8(n_bm * 64);
+        std::vector<float> ivf_pts(n_bm * 3);
+        std::vector<float> chk_bm_pts(n_bm * 2);
+        std::vector<uint16_t> bm_layers(n_bm, 0);
+        for (uint32_t i = 0; i < n_bm; ++i) {
+            const float* src = bm_desc128.ptr<float>(static_cast<int>(i));
+            float n2 = 0.0f;
+            for (int c = 0; c < 64; ++c) n2 += src[c] * src[c];
+            const float inv = 1.0f / std::max(std::sqrt(n2), 1e-12f);
+            for (int c = 0; c < 64; ++c) {
+                const float v = src[c] * inv;
+                bm_pca[i * 64 + c] = v;
+                bm_i8[i * 64 + c] = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(v * q_scale)), -127, 127));
+            }
+            ivf_pts[i * 3] = ukps[i].pt.x;
+            ivf_pts[i * 3 + 1] = ukps[i].pt.y;
+            ivf_pts[i * 3 + 2] = ukps[i].size;
+            chk_bm_pts[i * 2] = ukps[i].pt.x;
+            chk_bm_pts[i * 2 + 1] = ukps[i].pt.y;
+        }
+        std::vector<float> chk_mm_pts(n_mm * 2);
+        std::vector<uint16_t> mm_layers(n_mm, 0);
+        std::vector<uint8_t> mm_u8(n_mm * 128);
+        for (uint32_t i = 0; i < n_mm; ++i) {
+            chk_mm_pts[i * 2] = mm_kps[i].pt.x;
+            chk_mm_pts[i * 2 + 1] = mm_kps[i].pt.y;
+            const float* src = mm_desc128.ptr<float>(static_cast<int>(i));
+            for (int c = 0; c < 128; ++c) {
+                mm_u8[i * 128 + c] = cv::saturate_cast<uchar>(std::lround(src[c]));
+            }
+        }
+
+        auto pad64 = [](std::vector<uint8_t>& buf) {
+            while ((buf.size() & 63u) != 0) buf.push_back(0);
+        };
+        auto appendBytes = [&](std::vector<uint8_t>& buf, const void* ptr, size_t n) -> uint64_t {
+            pad64(buf);
+            const uint64_t off = buf.size();
+            const auto* p = static_cast<const uint8_t*>(ptr);
+            buf.insert(buf.end(), p, p + n);
+            return off;
+        };
+
+        // Write chunk_0000.bin
+        std::vector<uint8_t> cbuf(sizeof(ChunkV2Header), 0);
+        ChunkV2Header ch {};
+        std::memcpy(ch.magic, "LXNV2CHK", 8);
+        ch.version = kPackV2BinaryVersion;
+        ch.chunk_id = 0;
+        ch.cell_x = 0;
+        ch.cell_y = -1;
+        ch.pca_dim = 64;
+        ch.num_bm_features = n_bm;
+        ch.num_mm_features = n_mm;
+        ch.min_x = 1000.0;
+        ch.min_y = -400.0;
+        ch.max_x = 1000.0 + reference.cols * 2.0;
+        ch.max_y = -400.0 + reference.rows * 2.0;
+        ch.bm_pts_off = appendBytes(cbuf, chk_bm_pts.data(), chk_bm_pts.size() * sizeof(float));
+        ch.bm_layers_off = appendBytes(cbuf, bm_layers.data(), bm_layers.size() * sizeof(uint16_t));
+        ch.bm_desc_off = appendBytes(cbuf, bm_i8.data(), bm_i8.size());
+        ch.mm_pts_off = appendBytes(cbuf, chk_mm_pts.data(), chk_mm_pts.size() * sizeof(float));
+        ch.mm_layers_off = appendBytes(cbuf, mm_layers.data(), mm_layers.size() * sizeof(uint16_t));
+        ch.mm_desc_off = appendBytes(cbuf, mm_u8.data(), mm_u8.size());
+        pad64(cbuf);
+        ch.total_file_size = cbuf.size();
+        std::memcpy(cbuf.data(), &ch, sizeof(ch));
+        {
+            std::ofstream out(tmp_dir / "chunk_0000.bin", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(cbuf.data()), static_cast<std::streamsize>(cbuf.size()));
+        }
+
+        // Write index_v2.bin (nlist=1)
+        std::string strings(1, '\0');
+        auto addStr = [&](const std::string& s) -> uint32_t {
+            const uint32_t off = static_cast<uint32_t>(strings.size());
+            strings.append(s);
+            strings.push_back('\0');
+            return off;
+        };
+        cv::Mat t_gray, t_mask;
+        cv::resize(reference, t_gray, cv::Size(256, 256), 0, 0, cv::INTER_AREA);
+        cv::resize(mask, t_mask, cv::Size(256, 256), 0, 0, cv::INTER_NEAREST);
+        std::vector<uint8_t> thumbs;
+        const uint64_t g_off = 0;
+        thumbs.insert(thumbs.end(), t_gray.data, t_gray.data + 256 * 256);
+        const uint64_t a_off = thumbs.size();
+        thumbs.insert(thumbs.end(), t_mask.data, t_mask.data + 256 * 256);
+        const uint64_t c_off = thumbs.size();
+        thumbs.insert(thumbs.end(), t_mask.data, t_mask.data + 256 * 256);
+
+        LayerRecordV2 lr {};
+        lr.id_str_off = addStr("surface");
+        lr.name_str_off = addStr("ref");
+        lr.space_str_off = addStr("space");
+        lr.units_per_px = 2.0;
+        lr.origin_x = 1000.0;
+        lr.origin_y = -400.0;
+        lr.width = static_cast<uint32_t>(reference.cols);
+        lr.height = static_cast<uint32_t>(reference.rows);
+        lr.thumb_w = 256;
+        lr.thumb_h = 256;
+        lr.thumb_gray_off = g_off;
+        lr.thumb_active_off = a_off;
+        lr.thumb_context_off = c_off;
+        lr.num_bm_features = n_bm;
+        lr.num_mm_features = n_mm;
+        lr.layer_flags = kPackV2LayerFlagBigMap | kPackV2LayerFlagMinimap;
+
+        ChunkDirRecordV2 cr {};
+        cr.chunk_id = 0;
+        cr.filename_str_off = addStr("chunk_0000.bin");
+        cr.space_str_off = lr.space_str_off;
+        cr.cell_x = 0;
+        cr.cell_y = -1;
+        cr.num_bm_features = n_bm;
+        cr.num_mm_features = n_mm;
+        cr.min_x = ch.min_x;
+        cr.min_y = ch.min_y;
+        cr.max_x = ch.max_x;
+        cr.max_y = ch.max_y;
+
+        std::vector<float> centroid(64, 0.0f);
+        for (uint32_t i = 0; i < n_bm; ++i)
+            for (int c = 0; c < 64; ++c) centroid[c] += bm_pca[i * 64 + c];
+        float cn2 = 0.0f;
+        for (int c = 0; c < 64; ++c) cn2 += centroid[c] * centroid[c];
+        for (int c = 0; c < 64; ++c) centroid[c] /= std::max(std::sqrt(cn2), 1e-12f);
+        uint32_t ivf_offs[2] = {0, n_bm};
+
+        std::vector<uint8_t> ibuf(sizeof(IndexV2Header), 0);
+        IndexV2Header ih {};
+        std::memcpy(ih.magic, "LXNV2IDX", 8);
+        ih.version = kPackV2BinaryVersion;
+        ih.pca_dim = 64;
+        ih.raw_dim = 128;
+        ih.nlist = 1;
+        ih.num_layers = 1;
+        ih.num_chunks = 1;
+        ih.num_bm_features = n_bm;
+        ih.chunk_size_units = 4096;
+        ih.q_scale = q_scale;
+        ih.strings_off = appendBytes(ibuf, strings.data(), strings.size());
+        ih.strings_size = strings.size();
+        ih.layers_off = appendBytes(ibuf, &lr, sizeof(lr));
+        ih.chunks_off = appendBytes(ibuf, &cr, sizeof(cr));
+        ih.pca_mean_off = appendBytes(ibuf, pca_mean.data(), pca_mean.size() * sizeof(float));
+        ih.pca_comp_off = appendBytes(ibuf, pca_comp.data(), pca_comp.size() * sizeof(float));
+        ih.ivf_centroids_off = appendBytes(ibuf, centroid.data(), centroid.size() * sizeof(float));
+        ih.ivf_offsets_off = appendBytes(ibuf, ivf_offs, sizeof(ivf_offs));
+        ih.ivf_pts_off = appendBytes(ibuf, ivf_pts.data(), ivf_pts.size() * sizeof(float));
+        ih.ivf_layers_off = appendBytes(ibuf, bm_layers.data(), bm_layers.size() * sizeof(uint16_t));
+        ih.ivf_desc_off = appendBytes(ibuf, bm_i8.data(), bm_i8.size());
+        ih.thumbs_off = appendBytes(ibuf, thumbs.data(), thumbs.size());
+        ih.thumbs_size = thumbs.size();
+        pad64(ibuf);
+        ih.total_file_size = ibuf.size();
+        std::memcpy(ibuf.data(), &ih, sizeof(ih));
+        {
+            std::ofstream out(tmp_dir / "index_v2.bin", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(ibuf.data()), static_cast<std::streamsize>(ibuf.size()));
+        }
+
+        auto pack = PackV2::open(tmp_dir.string());
+        REQUIRE(pack != nullptr && pack->isValid());
+        REQUIRE(pack->layerCount() == 1 && pack->chunkCount() == 1);
+
+        // 1. Global IVF + 1-pt Hough + spatial chunk verify
+        BigMapRegistrationStats g_stats;
+        auto g_res = pack->registerBigMap(image, 5.0, nullptr, &g_stats);
+        REQUIRE(g_res.mode == "found");
+        REQUIRE(g_res.space == "space");
+        REQUIRE(std::abs(g_res.matrix.at<double>(0, 0) - 0.45) < 0.01);
+        REQUIRE(std::abs(g_res.matrix.at<double>(0, 2) - (180.0 - 450.0)) < 4.0);
+
+        // 2. Local hint search via spatial chunks (no global fallback)
+        BigMapRegistrationHint hint;
+        hint.space = "space";
+        hint.center_x = 1000.0 + (780.0 - 180.0) / 0.9 * 2.0;
+        hint.center_y = -400.0 + (360.0 - 90.0) / 0.9 * 2.0;
+        hint.scale = 0.45;
+        BigMapRegistrationStats l_stats;
+        auto l_res = pack->registerBigMap(image, 6.0, &hint, &l_stats);
+        REQUIRE(l_res.mode == "found");
+        REQUIRE(l_stats.local_attempted && l_stats.local_succeeded && !l_stats.global_fallback);
+
+        // 3. MinimapTrackerV2 backed by spatial chunk uint8[128] SIFT
+        MinimapTrackerV2 mm_tracker(pack, 0.5);
+        cv::Mat mm_crop_gray = reference(cv::Rect(300, 300, 180, 180)).clone();
+        cv::Mat mm_ring = cv::Mat::zeros(180, 180, CV_8UC1);
+        cv::circle(mm_ring, cv::Point(90, 90), 82, cv::Scalar(255), -1);
+        cv::circle(mm_ring, cv::Point(90, 90), 14, cv::Scalar(0), -1);
+        MinimapCrop mm = MinimapCrop::fromGrayCrop(mm_crop_gray, mm_ring, 90.0, 90.0, 1.0);
+        auto s1 = mm_tracker.update(mm, 0.0);
+        REQUIRE(!s1.has_position && s1.position_mode == "pending");
+        auto s2 = mm_tracker.update(mm, 0.5);
+        REQUIRE(s2.has_position && s2.position_mode == "found");
+        // ref center (390, 390) -> Kongying (1000 + 390*2, -400 + 390*2) = (1780, 380)
+        REQUIRE(std::abs(s2.position.x - 1780.0) < 3.0);
+        REQUIRE(std::abs(s2.position.y - 380.0) < 3.0);
+        auto s3 = mm_tracker.update(mm, 1.0);
+        REQUIRE(s3.has_position && s3.position_mode == "track" && s3.search_mode == "local");
+        REQUIRE(s3.overlayReady());
+
+        fs::remove_all(tmp_dir);
+    }
 
     std::cout << "big-map geometry tests passed\n";
 }
