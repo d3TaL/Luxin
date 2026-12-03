@@ -926,8 +926,8 @@ class CaptureService : Service() {
                                                  ((frame.bytes[i+1].toInt() and 255) shl 8) or (frame.bytes[i+2].toInt() and 255)
                                          }
                                     Log.d(TAG, "BigMapV2 layer=$layerDecision mode=$screenMode phase=${decoded.phase} version=${decoded.version}")
-                                     val pubStart = SystemClock.elapsedRealtime()
-                                     publishLive(epoch, LiveTrackingState(enabled = true, status = "paused",
+                                    val pubStart = SystemClock.elapsedRealtime()
+                                    val candidateState = LiveTrackingState(enabled = true, status = "paused",
                                         message = when {
                                             decoded.geometry != null -> "Привязка большой карты подтверждена"
                                             decoded.phase == "confirming" -> "Привязка-кандидат; проверяю свежий кадр"
@@ -940,7 +940,15 @@ class CaptureService : Service() {
                                         bigMapGeometryMode = decoded.phase, bigMapLayerDecision = layerDecision,
                                         inliers = decoded.geometry?.inliers ?: 0,
                                         nativeMs = SystemClock.elapsedRealtime() - start, frameAgeMs = currentAge / 1_000_000,
-                                        actualFps = bigMapFps),
+                                        actualFps = bigMapFps)
+                                    val visibleMarkers = candidateState.markerLayer?.let { layer ->
+                                        decoded.geometry?.let { geom ->
+                                            BigMapMarkerFilter.filterMarkersForBigMap(
+                                                geom.space, layer, frame.width, frame.height, geom
+                                            )
+                                        }
+                                    } ?: emptyList()
+                                    publishLive(epoch, candidateState.copy(visibleBigMapMarkers = visibleMarkers),
                                          frame = observed)
                                      Log.d(TAG,"BigMap stage=cycle tsNs=${frame.timestampNs} mode=${workerRevision.mode.name} " +
                                          "readMs=$readMs bitmapMs=$bitmapMs gateMs=$gateMs nativeMs=$nativeElapsed " +

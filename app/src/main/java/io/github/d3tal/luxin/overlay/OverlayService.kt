@@ -281,8 +281,11 @@ class OverlayService : Service() {
             val g = s.bigMapGeometry
             overlay.setDrawMotion(g,s.bigMapGeometryMode,predict)
             val layer = s.markerLayer
-            val markers = if (g != null && layer != null) BigMapMarkerFilter.filterMarkersForBigMap(
-                g.space, layer, s.frameWidth, s.frameHeight, g) else emptyList()
+            val markers = if (g != null && layer != null) {
+                s.visibleBigMapMarkers ?: BigMapMarkerFilter.filterMarkersForBigMap(
+                    g.space, layer, s.frameWidth, s.frameHeight, g
+                )
+            } else emptyList()
             val points = showTrackingPoints && s.screenMode == "big_map" && g != null && g.framePoints.isNotEmpty()
             // The test layer is independent of the floor decision and of item markers, and stays visible
             // (as a status badge) while the tracker publishes no geometry.

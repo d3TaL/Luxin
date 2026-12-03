@@ -50,19 +50,41 @@ object BigMapMarkerFilter {
             return emptyList()
         }
 
-        // allMarkers — консистентный снимок из KongyingMarkerStore
-        val all = KongyingMarkerStore.allMarkers.value
+        // Вычисляем AABB видимой области кадра в координатах Kongying и выбираем только
+        // ячейки пространственной сетки 1024x1024 (без полного перебора всех маркеров мира).
+        val corners = try {
+            arrayOf(
+                geometry.unproject(0.0, 0.0),
+                geometry.unproject(frameWidth.toDouble(), 0.0),
+                geometry.unproject(0.0, frameHeight.toDouble()),
+                geometry.unproject(frameWidth.toDouble(), frameHeight.toDouble())
+            )
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        var minX = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        var maxY = Double.NEGATIVE_INFINITY
+        for ((ux, uy) in corners) {
+            if (ux < minX) minX = ux
+            if (ux > maxX) maxX = ux
+            if (uy < minY) minY = uy
+            if (uy > maxY) maxY = uy
+        }
 
-        return all.filter { marker ->
-            // 1. Пространство должно совпадать (регистронезависимо).
-            if (!marker.space.equals(space, ignoreCase = true)) false
-            // 2. Если этаж grande карты неизвестен, показываем все метки пространства.
-            else if (layerDecision.mode == "unknown") true
-            // 3. Иначе оставляем все метки пространства (не отсекаем по этажу),
-            //    флаг isSelectedLayer рассчитывается ниже.
-            else true
-        }.map { marker ->
-            // 4. Определяем, принадлежит ли маркер к выбранному этажу.
+        val candidates = KongyingMarkerStore.markersInRect(space, minX, minY, maxX, maxY)
+        val result = ArrayList<BigMapMarkerWithLayer>(candidates.size)
+        for (marker in candidates) {
+            // Точная проверка попадания в кадр по проекции T_K_to_F.
+            val (px, py) = try {
+                geometry.project(marker.x, marker.y)
+            } catch (_: IllegalArgumentException) {
+                continue // An invalid imported point must not abort the entire HUD update.
+            }
+            if (px < 0.0 || px >= frameWidth || py < 0.0 || py >= frameHeight) {
+                continue
+            }
             val isSelected = when {
                 layerDecision.mode == "unknown" -> false
                 layerDecision.isSurface -> {
@@ -76,15 +98,8 @@ object BigMapMarkerFilter {
                 }
                 else -> false
             }
-            BigMapMarkerWithLayer(marker, isSelected)
-        }.filter { marker ->
-            // 5. Маркер должен попадать в видимую область кадра (отбрасываем за кадром).
-            val (px, py) = try {
-                geometry.project(marker.record.x, marker.record.y)
-            } catch (_: IllegalArgumentException) {
-                return@filter false // An invalid imported point must not abort the entire HUD update.
-            }
-            px >= 0.0 && px < frameWidth && py >= 0.0 && py < frameHeight
+            result.add(BigMapMarkerWithLayer(marker, isSelected))
         }
+        return result
     }
 }

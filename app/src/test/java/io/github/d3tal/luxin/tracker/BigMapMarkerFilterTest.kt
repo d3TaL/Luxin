@@ -135,4 +135,19 @@ class BigMapMarkerFilterTest {
             "twt702", layerDecision(), 3120, 1440, null
         ).size)
     }
+
+    @Test
+    fun `spatial grid selects only visible markers across negative world coordinates`() {
+        KongyingMarkerStore.replaceAll(listOf(
+            marker(1, "twt702", x = -2500.0, y = -1200.0), // projects to (1000, 800) -> inside 3120x1440
+            marker(2, "twt702", x = -1800.0, y = -1600.0), // projects to (2400, 0) -> inside
+            marker(3, "twt702", x = -4000.0, y = -1200.0), // projects to (-2000, 800) -> outside
+            marker(4, "twt702", x = 500.0, y = 500.0),     // projects to (7000, 4200) -> outside
+        ))
+        // T: px = 2 * x + 6000, py = 2 * y + 3200
+        val geom = BigMapGeometry("twt702", "ref", listOf(2.0, 0.0, 6000.0, 0.0, 2.0, 3200.0),
+            3120, 1440, 0.0, 12, 12, 0.5, 0.5)
+        val visible = BigMapMarkerFilter.filterMarkersForBigMap("twt702", layerDecision(), 3120, 1440, geom)
+        assertEquals(setOf(1L, 2L), visible.map { it.record.id }.toSet())
+    }
 }

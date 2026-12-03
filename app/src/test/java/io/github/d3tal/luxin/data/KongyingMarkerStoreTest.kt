@@ -94,4 +94,50 @@ class KongyingMarkerStoreTest {
 
         assertEquals(2, KongyingMarkerStore.allMarkers.value.size)
     }
+
+    @Test
+    fun `markersInRect queries 1024x1024 spatial grid across negative and positive cells`() {
+        KongyingMarkerStore.replaceAll(listOf(
+            marker(1, "twt702", -2050.0, -1030.0), // cell (-3, -2)
+            marker(2, "twt702", -1024.0, -1.0),    // cell (-1, -1)
+            marker(3, "twt702", 0.0, 0.0),         // cell (0, 0)
+            marker(4, "twt702", 1024.0, 1024.0),   // cell (1, 1)
+            marker(5, "twt702", 4500.0, -3200.0),  // cell (4, -4)
+            marker(6, "kzsd2", 0.0, 0.0),          // other space at same coordinates
+        ))
+
+        val mid = KongyingMarkerStore.markersInRect("TWT702", -1024.0, -10.0, 1024.0, 1024.0)
+        assertEquals(setOf(2L, 3L, 4L), mid.map { it.id }.toSet())
+
+        val neg = KongyingMarkerStore.markersInRect("twt702", -2100.0, -1100.0, -2000.0, -1000.0)
+        assertEquals(listOf(1L), neg.map { it.id })
+
+        val disjoint = KongyingMarkerStore.markersInRect("twt702", 9000.0, 9000.0, 9500.0, 9500.0)
+        assertTrue(disjoint.isEmpty())
+    }
+
+    @Test
+    fun `markersInRect reflects upsert coordinate moves and removals`() {
+        KongyingMarkerStore.replaceAll(listOf(marker(1, "twt702", 100.0, 200.0)))
+        assertEquals(listOf(1L), KongyingMarkerStore.markersInRect("twt702", 0.0, 0.0, 500.0, 500.0).map { it.id })
+
+        KongyingMarkerStore.upsert(marker(1, "twt702", 3500.0, -2500.0))
+        assertTrue(KongyingMarkerStore.markersInRect("twt702", 0.0, 0.0, 500.0, 500.0).isEmpty())
+        assertEquals(listOf(1L), KongyingMarkerStore.markersInRect("twt702", 3000.0, -3000.0, 4000.0, -2000.0).map { it.id })
+
+        KongyingMarkerStore.remove(1)
+        assertTrue(KongyingMarkerStore.markersInRect("twt702", 3000.0, -3000.0, 4000.0, -2000.0).isEmpty())
+    }
+
+    @Test
+    fun `markersInRect ignores non-finite records and invalid bounds`() {
+        KongyingMarkerStore.replaceAll(listOf(
+            marker(1, "twt702", Double.NaN, 10.0),
+            marker(2, "twt702", Double.MAX_VALUE, 10.0),
+            marker(3, "twt702", 50.0, 50.0),
+        ))
+
+        assertEquals(listOf(3L), KongyingMarkerStore.markersInRect("twt702", 0.0, 0.0, 100.0, 100.0).map { it.id })
+        assertTrue(KongyingMarkerStore.markersInRect("twt702", Double.NaN, 0.0, 100.0, 100.0).isEmpty())
+    }
 }
