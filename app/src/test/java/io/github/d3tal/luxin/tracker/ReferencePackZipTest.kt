@@ -183,4 +183,34 @@ class ReferencePackZipTest {
         Files.createSymbolicLink(image.toPath(), target.toPath())
         assertThrows(IllegalArgumentException::class.java) { ReferencePackZip.validateInstalled(directory) { 10 to 10 } }
     }
+
+    @Test fun validBinaryPackV2InstallsWithoutPngDimensionsAndRejectsBadMagic() {
+        val v2Manifest = ReferencePackManifest(
+            schemaVersion = 2,
+            id = "regions-v2",
+            title = "Regions v2",
+            indexFile = "index_v2.bin",
+            chunks = listOf("chunk_0000.bin"),
+            layers = listOf(
+                ReferenceLayer(
+                    id = "s0", name = "Surface 0", space = "twt702",
+                    unitsPerPx = 4.0, originX = 0.0, originY = 0.0, width = 512, height = 512
+                )
+            )
+        )
+        val v2Files = linkedMapOf(
+            "manifest.json" to ReferencePackRules.encode(v2Manifest),
+            "index_v2.bin" to ("LXNV2IDX".toByteArray() + ByteArray(64)),
+            "chunk_0000.bin" to ("LXNV2CHK".toByteArray() + ByteArray(64))
+        )
+        val root = temporary.newFolder()
+        val (dir, decoded) = install(root, zip(v2Files)) { error("PNG dimensions must not be called for v2") }
+        assertEquals(v2Manifest, decoded)
+        assertEquals(v2Manifest, ReferencePackZip.validateInstalled(dir) { error("PNG dimensions must not be called for v2") })
+
+        val badIndex = v2Files + ("index_v2.bin" to ("BADMAGIC".toByteArray() + ByteArray(64)))
+        rejects(zip(badIndex))
+        val badChunk = v2Files + ("chunk_0000.bin" to ("BADCHUNK".toByteArray() + ByteArray(64)))
+        rejects(zip(badChunk))
+    }
 }

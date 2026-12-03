@@ -699,15 +699,24 @@ class CaptureService : Service() {
                     ?: error("Импортируйте ZIP-набор эталонов на экране Luxin")
                 val engine = NativeSplitTracker()
                 native = engine
-                for ((index, layer) in pack.manifest.layers.withIndex()) {
-                    ensureActive()
+                if (pack.manifest.schemaVersion == 2) {
+                    val indexFile = requireNotNull(pack.manifest.indexFile) { "Missing v2 indexFile" }
                     publishLive(epoch, LiveTrackingState(enabled = true, status = "loading", packTitle = pack.manifest.title,
-                        message = "Эталон ${index + 1}/${pack.manifest.layers.size}: ${layer.name}"))
-                    check(engine.addLayerReference(layer.name, layer.space, layer.id,
-                        File(pack.directory, layer.image).absolutePath,
-                        File(pack.directory, layer.activeMask).absolutePath,
-                        File(pack.directory, layer.contextMask).absolutePath,
-                        layer.unitsPerPx, layer.originX, layer.originY)) { "Не удалось загрузить эталон ${layer.name}" }
+                        message = "Загрузка бинарного пака v2…"))
+                    check(engine.loadPackV2(pack.directory.absolutePath, indexFile)) {
+                        "Не удалось загрузить бинарный набор эталонов v2"
+                    }
+                } else {
+                    for ((index, layer) in pack.manifest.layers.withIndex()) {
+                        ensureActive()
+                        publishLive(epoch, LiveTrackingState(enabled = true, status = "loading", packTitle = pack.manifest.title,
+                            message = "Эталон ${index + 1}/${pack.manifest.layers.size}: ${layer.name}"))
+                        check(engine.addLayerReference(layer.name, layer.space, layer.id,
+                            File(pack.directory, layer.image).absolutePath,
+                            File(pack.directory, layer.activeMask).absolutePath,
+                            File(pack.directory, layer.contextMask).absolutePath,
+                            layer.unitsPerPx, layer.originX, layer.originY)) { "Не удалось загрузить эталон ${layer.name}" }
+                    }
                 }
                 val names = pack.manifest.layers.associate { "${it.space}/${it.id}" to it.name }
                 var lastTimestamp = 0L

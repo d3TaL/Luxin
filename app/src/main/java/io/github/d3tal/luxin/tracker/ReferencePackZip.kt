@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
 /** No Android APIs: archive policy and failed-import cleanup can be tested on a plain JVM. */
 internal object ReferencePackZip {
     // Also bound the SAF copy itself, including ZIP metadata/compression overhead.
-    private const val MAX_ARCHIVE_BYTES = 72L * 1024 * 1024
+    private const val MAX_ARCHIVE_BYTES = 128L * 1024 * 1024
     private val versionName = Regex("version[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
     fun safeDirectoryName(name: String): Boolean = versionName.matches(name)
@@ -64,7 +64,24 @@ internal object ReferencePackZip {
         require(files.map { it.name }.toSet() == ReferencePackRules.filenames(manifest)) {
             "Missing or unreferenced pack files"
         }
-        ReferencePackRules.validateDimensions(manifest) { dimensions(File(directory, it)) }
+        if (manifest.schemaVersion == 2) {
+            ReferencePackRules.validateBinaryHeaders(manifest) { name ->
+                val target = File(directory, name)
+                val header = ByteArray(8)
+                target.inputStream().use { input ->
+                    var read = 0
+                    while (read < header.size) {
+                        val n = input.read(header, read, header.size - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    require(read == header.size) { "Truncated binary pack file: $name" }
+                }
+                header
+            }
+        } else {
+            ReferencePackRules.validateDimensions(manifest) { dimensions(File(directory, it)) }
+        }
         return manifest
     }
 

@@ -22,6 +22,12 @@ class NativeSplitTracker(unitScale: Double = 0.0) : Closeable {
     }
 
     @Synchronized
+    fun loadPackV2(directoryPath: String, indexFile: String = "index_v2.bin"): Boolean {
+        if (handle == 0L) return false
+        return nativeLoadPackV2(handle, directoryPath, indexFile)
+    }
+
+    @Synchronized
     fun addLayerReference(
         name: String,
         space: String,
@@ -149,6 +155,7 @@ class NativeSplitTracker(unitScale: Double = 0.0) : Closeable {
     private external fun nativeCreate(unitScale: Double): Long
     private external fun nativeDestroy(handle: Long)
     private external fun nativeReset(handle: Long)
+    private external fun nativeLoadPackV2(handle: Long, directoryPath: String, indexFile: String): Boolean
     private external fun nativeAddLayerReferenceFromFiles(
         handle: Long,
         name: String,

@@ -39,10 +39,45 @@ class ReferencePackManifestTest {
             ReferencePackRules.decode(json.replace("\"unitsPerPx\"", "\"users\":[],\"unitsPerPx\"").toByteArray())
         }
         rejects(referenceManifest().copy(schemaVersion = 2))
+        rejects(referenceManifest().copy(schemaVersion = 3))
         rejects(referenceManifest().copy(mode = "other"))
         assertThrows(IllegalArgumentException::class.java) {
             ReferencePackRules.decode(ByteArray(ReferencePackRules.MAX_MANIFEST_BYTES + 1))
         }
+    }
+
+    @Test fun schemaVersion2BinaryPackManifestValidatesAndRoundTrips() {
+        val v2 = ReferencePackManifest(
+            schemaVersion = 2,
+            id = "world-v2",
+            title = "World Binary v2",
+            mode = "layered",
+            indexFile = "index_v2.bin",
+            chunks = listOf("chunk_0000.bin", "chunk_0001.bin"),
+            layers = listOf(
+                ReferenceLayer(
+                    id = "surface_0", name = "Surface 0", space = "twt702",
+                    unitsPerPx = 4.0, originX = -1000.0, originY = -2000.0,
+                    width = 1024, height = 1024
+                )
+            )
+        )
+        assertEquals(v2, ReferencePackRules.decode(ReferencePackRules.encode(v2)))
+        assertEquals(setOf("manifest.json", "index_v2.bin", "chunk_0000.bin", "chunk_0001.bin"), ReferencePackRules.filenames(v2))
+        ReferencePackRules.validateBinaryHeaders(v2) { name ->
+            if (name == "index_v2.bin") "LXNV2IDX".toByteArray() else "LXNV2CHK".toByteArray()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReferencePackRules.validateBinaryHeaders(v2) { "BADMAGIC".toByteArray() }
+        }
+        rejects(v2.copy(indexFile = null))
+        rejects(v2.copy(indexFile = "index_v2.png"))
+        rejects(v2.copy(chunks = emptyList()))
+        rejects(v2.copy(chunks = listOf("chunk_0000.bin", "chunk_0000.bin")))
+        rejects(v2.copy(layers = listOf(v2.layers.single().copy(width = 0))))
+        rejects(v2.copy(layers = listOf(v2.layers.single().copy(image = "legacy.png"))))
+        // v2 allows more than 24 layers (up to 256)
+        ReferencePackRules.validate(v2.copy(layers = List(32) { v2.layers.single().copy(id = "l$it") }))
     }
 
     @Test fun layerCountAndIdentityAreBounded() {
