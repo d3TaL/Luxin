@@ -33,9 +33,24 @@ class BigMapMotionTest {
             wire().replace("\"dlogs_per_s\":0.2", "\"dlogs_per_s\":1e999"),
             wire(body + ",\"poseTimestampNs\":10000000000"),
             wire(body + ",\"velocity\":{\"dlogs_per_s\":0,\"dtx_per_s\":1,\"dty_per_s\":2}"),
+            wire(body + motion + ",\"clipRightPx\":0"),
+            wire(body + motion + ",\"clipRightPx\":780"),
+            wire(body + motion + ",\"clipRightPx\":-5"),
             wire(phase = "acquiring"), wire(phase = "rejected")
         )
         invalid.forEach { assertNull(it, BigMapGeometryDecoder.decodeLiveV2(it).geometry) }
+    }
+
+    @Test fun clipRightPxDecodesScalesToDisplayAndSurvivesExtrapolation() {
+        val clipped = requireNotNull(
+            BigMapGeometryDecoder.decodeLiveV2(wire(body + motion + ",\"clipRightPx\":505")).geometry
+        )
+        assertEquals(505, clipped.clipRightPx)
+        assertEquals(1010f, clipped.clipRightDisplayPx(1560, 720)!!, 0.01f)
+        assertNull(clipped.clipRightDisplayPx(720, 1560))
+
+        val extrapolated = poseForDraw(clipped, "tracking", clipped.poseTimestampNs!! + 50_000_000L, true, false)
+        assertEquals(505, extrapolated.geometry?.clipRightPx)
     }
 
     @Test fun extrapolationUsesFrameCentreAndClampsAt120ms() {

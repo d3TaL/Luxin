@@ -939,6 +939,13 @@ struct BigMapMotionSession::State {
             if (base.gray.empty() || (!overlay[i].strong && !overlay[i].hidden)) base = {};
         }
         out.overlay_hidden = overlay[0].hidden || overlay[1].hidden;
+        if (out.overlay_hidden && e.size.width >= 2 && e.size.height >= 1) {
+            const int by_width = static_cast<int>(std::floor(2020.0 * (e.size.width / 3120.0)));
+            const int by_height = static_cast<int>(std::floor(e.size.width - 960.0 * (e.size.height / 1440.0)));
+            out.clip_right_px = std::clamp(std::min(by_width, by_height), 1, e.size.width - 1);
+        } else {
+            out.clip_right_px = 0;
+        }
         if (e.target && e.applied && *e.applied != *e.target) {
             const double f = e.blend_frames ? 1. / e.blend_frames-- : -std::expm1(-interval * 1e-9 / kTau);
             e.applied = interpolate(*e.applied, *e.target, f);
@@ -952,7 +959,9 @@ struct BigMapMotionSession::State {
         out.zoom_since_abs = e.zoom - e.abs_zoom;
         out.abs_age_s = e.abs_ts < 0 ? -1 : (ts - e.abs_ts) * 1e-9;
         out.abs_conflicts = e.conflicts;
-        if (!out.step.ok || !e.applied || e.overBudget() || out.overlay_hidden)
+        // Right panel sits inside bigMapGeometryMask's excluded strip, so LK/SIFT tracking
+        // stays valid while the panel is open; UI clips drawing at out.clip_right_px.
+        if (!out.step.ok || !e.applied || e.overBudget())
             return r;
         const Pose current = e.chain * *e.applied;
         if (!validSimilarity(current))

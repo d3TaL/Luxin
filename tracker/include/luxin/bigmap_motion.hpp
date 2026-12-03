@@ -38,6 +38,7 @@ struct BigMapMotionStats {
     cv::Vec3d velocity{};                   // d(log s)/s, dx/s, dy/s at the captured frame centre
     uint64_t epoch = 0;
     bool bridge = false, lost = false, overlay_hidden = false, requested = false;
+    int clip_right_px = 0; // > 0 when right panel is latched: clip overlay drawing to x in [0, clip_right_px]
     std::array<MotionControlObservation, 2> controls{};
     const char *absolute = "none";
     const char *abs_reason = "none", *lost_reason = "none", *abs_mode = "none";

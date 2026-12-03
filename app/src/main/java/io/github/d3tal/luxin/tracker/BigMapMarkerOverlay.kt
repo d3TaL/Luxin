@@ -174,29 +174,42 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
         // A redraw can observe resized canvas bounds before capture publishes its invalidation.
         if (!geom.fitsDisplay(canvas.width, canvas.height)) return
 
-        if (showPoints) {
-            val scale = canvas.height.toDouble() / geom.frameHeight
-            val radius = 2f * resources.displayMetrics.density
-            for (i in geom.framePoints.indices step 2) {
-                val x = (geom.framePoints[i] * scale).toFloat()
-                val y = (geom.framePoints[i + 1] * scale).toFloat()
-                canvas.drawCircle(x, y, radius + 1.5f, pointOutline)
-                canvas.drawCircle(x, y, radius, pointPaint)
+        val clipRight = geom.clipRightDisplayPx(canvas.width, canvas.height)
+        val maxDrawX = clipRight ?: canvas.width.toFloat()
+        val savedClip = if (clipRight != null) {
+            canvas.save().also {
+                canvas.clipRect(0f, 0f, clipRight, canvas.height.toFloat())
             }
-        }
-
-        for (markerWithLayer in markers) {
-            val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
-
-            if (dx.isFinite() && dy.isFinite() && dx >= 0f && dx <= canvas.width && dy >= 0f && dy <= canvas.height) {
-                if (markerWithLayer.isSelectedLayer) {
-                    canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
-                    canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
-                } else {
-                    canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
-                    canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
+        } else null
+        try {
+            if (showPoints) {
+                val scale = canvas.height.toDouble() / geom.frameHeight
+                val radius = 2f * resources.displayMetrics.density
+                for (i in geom.framePoints.indices step 2) {
+                    val x = (geom.framePoints[i] * scale).toFloat()
+                    val y = (geom.framePoints[i + 1] * scale).toFloat()
+                    canvas.drawCircle(x, y, radius + 1.5f, pointOutline)
+                    canvas.drawCircle(x, y, radius, pointPaint)
                 }
             }
+
+            for (markerWithLayer in markers) {
+                val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
+
+                if (dx.isFinite() && dy.isFinite() && dx >= 0f && dx - markerRadiusPx <= maxDrawX &&
+                    dx <= canvas.width && dy >= 0f && dy <= canvas.height
+                ) {
+                    if (markerWithLayer.isSelectedLayer) {
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
+                    } else {
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
+                    }
+                }
+            }
+        } finally {
+            if (savedClip != null) canvas.restoreToCount(savedClip)
         }
     }
 

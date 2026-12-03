@@ -370,7 +370,9 @@ void screen(const Map &map) {
             content.colRange(x, std::min(x + 4, content.cols)).setTo(195);
         auto r = s.feed(panel);
         if (i == 38)
-            check(r.geometry.matrix.empty() && s.stats.overlay_hidden, "moving panel beyond original coverage");
+            check(!r.geometry.matrix.empty() && r.phase == "tracking" && s.stats.overlay_hidden &&
+                      s.stats.clip_right_px > 0 && s.stats.clip_right_px < size.width,
+                  "moving panel beyond original coverage clips instead of hiding");
     }
     Stub fast;
     fast.lock(map.frame(Pose::eye(), false));
@@ -444,22 +446,23 @@ void panelProbe(const Map &map, bool trace) {
         if (trace)
             std::cout << "dx=" << dx << " coverage=" << s.stats.controls[0].coverage
                       << " roi=" << static_cast<int>(s.stats.controls[0].verdict)
-                      << " published=" << !r.geometry.matrix.empty() << '\n';
-        return !r.geometry.matrix.empty();
+                      << " clipped=" << (s.stats.clip_right_px > 0) << '\n';
+        check(!r.geometry.matrix.empty() && r.phase == "tracking", "probe keeps valid geometry while clipping");
+        return !s.stats.overlay_hidden && s.stats.clip_right_px == 0;
     };
     check(frame(-100, true, 100) && s.stats.controls[0].verdict == ControlVerdict::Unverifiable,
           "panel appeared outside overlap");
     for (int i = 0; i < 4; ++i)
         check(frame(0, true, 33), "unseen panel while stationary");
     check(!frame(-3, true, 33) && s.stats.controls[0].verdict == ControlVerdict::Overlay &&
-              s.stats.controls[0].screen_fixed,
-          "first observable movement hides screen-fixed panel");
-    check(!frame(0, true, 33), "stationary identical panel cannot clear latch");
-    check(!frame(0, false, 33), "closing transition remains hidden");
-    check(!frame(0, false, 33), "first stationary map after closing");
-    check(frame(0, false, 33), "second stationary map releases latch");
-    check(frame(-8, false, 33) && s.stats.controls[0].verdict == ControlVerdict::Map,
-          "first moving map restores publication");
+              s.stats.controls[0].screen_fixed && s.stats.clip_right_px > 0 && s.stats.clip_right_px < size.width,
+          "first observable movement clips screen-fixed panel");
+    check(!frame(0, true, 33) && s.stats.clip_right_px > 0, "stationary identical panel cannot clear latch");
+    check(!frame(0, false, 33) && s.stats.clip_right_px > 0, "closing transition remains clipped");
+    check(!frame(0, false, 33) && s.stats.clip_right_px > 0, "first stationary map after closing");
+    check(frame(0, false, 33) && s.stats.clip_right_px == 0, "second stationary map releases latch");
+    check(frame(-8, false, 33) && s.stats.controls[0].verdict == ControlVerdict::Map && s.stats.clip_right_px == 0,
+          "first moving map keeps full-frame publication");
 }
 void staticPanel(const Map &map) {
     Stub s;
@@ -469,10 +472,16 @@ void staticPanel(const Map &map) {
     for (int i = 1; i <= 6; ++i) {
         auto r = s.feed(panel);
         check(s.stats.controls[1].static_latch_frames == std::min(i,3) &&
-              r.geometry.matrix.empty() == (i >= 3), "still panel persists against pre-opening map");
+              !r.geometry.matrix.empty() && r.phase == "tracking" &&
+              s.stats.overlay_hidden == (i >= 3) &&
+              (s.stats.clip_right_px > 0) == (i >= 3), "still panel clips against pre-opening map");
     }
-    check(s.feed(clean).geometry.matrix.empty(), "first clean observation after still panel");
-    check(s.feed(clean).phase == "tracking", "second clean observation releases still panel");
+    auto rel1 = s.feed(clean);
+    check(!rel1.geometry.matrix.empty() && s.stats.overlay_hidden && s.stats.clip_right_px > 0,
+          "first clean observation after still panel stays clipped");
+    auto rel2 = s.feed(clean);
+    check(rel2.phase == "tracking" && !s.stats.overlay_hidden && s.stats.clip_right_px == 0,
+          "second clean observation releases still panel clip");
 }
 void controlLog(const std::filesystem::path &path) {
     std::ifstream file(path);
@@ -518,23 +527,27 @@ void independentControls(const Map &map) {
             panel({690, 115, 70, 140});
         if (left)
             panel({500, 125, 50, 110});
-        return !s.feed(f, dt * ms).geometry.matrix.empty();
+        auto r = s.feed(f, dt * ms);
+        check(!r.geometry.matrix.empty() && r.phase == "tracking", "independent controls keep tracking");
+        return !s.stats.overlay_hidden && s.stats.clip_right_px == 0;
     };
     feed(-10, true, false, 10); // appearance alone is not fixed-UI evidence while moving
-    check(!feed(-10, true, false, 10) && s.stats.controls[0].verdict == ControlVerdict::Overlay,
-          "right overlay");
+    check(!feed(-10, true, false, 10) && s.stats.controls[0].verdict == ControlVerdict::Overlay &&
+              s.stats.clip_right_px > 0,
+          "right overlay clips");
     for (int dx : {-20, -40, -65, -100})
-        check(!feed(dx, true, true, -dx), "overlapping panel latches");
+        check(!feed(dx, true, true, -dx) && s.stats.clip_right_px > 0, "overlapping panel latches");
     check(!feed(-100, false, false, 100), "right unverifiable on closing transition");
     check(!feed(-100, false, false, 100) && s.stats.controls[0].verdict == ControlVerdict::Unverifiable &&
               s.stats.controls[1].verdict == ControlVerdict::Map,
           "left map cannot clear unknown right latch");
     check(s.feed(cv::Mat(size, CV_8U, cv::Scalar(50))).geometry.matrix.empty() && !s.stats.step.ok,
-          "dropout with the right ROI latched");
+          "dropout with the right ROI latched hides invalid pose");
     check(!feed(-8, false, false, 10) && s.stats.step.ok && s.stats.bridge &&
-              s.stats.controls[0].verdict == ControlVerdict::Unverifiable && s.stats.overlay_hidden,
+              s.stats.controls[0].verdict == ControlVerdict::Unverifiable && s.stats.overlay_hidden &&
+              s.stats.clip_right_px > 0,
           "successful non-adjacent bridge cannot clear the latch even on a clean map");
-    check(feed(-8, false, false, 10), "next adjacent moving map releases last latch");
+    check(feed(-8, false, false, 10) && s.stats.clip_right_px == 0, "next adjacent moving map releases last latch");
 }
 void zoomRedraw(const Map &map) {
     for (auto errors : {cv::Vec4d(10, 6, .10, .04), cv::Vec4d(10, 4, .06, .04), cv::Vec4d(10, 5, .08, .04)}) {

@@ -245,6 +245,7 @@ static jstring motionUpdate(
                <<",\"support\":"<<g.support<<",\"matrix\":[";
             for(int i=0;i<6;++i) {if(i)out<<',';out<<g.matrix.at<double>(i/3,i%3);}
             out<<"],\"velocity\":{\"dlogs_per_s\":"<<stats.velocity[0]<<",\"dtx_per_s\":"<<stats.velocity[1]<<",\"dty_per_s\":"<<stats.velocity[2]<<"}";
+            if(stats.clip_right_px>0) out<<",\"clipRightPx\":"<<stats.clip_right_px;
             if(debug_points) {
                 out<<",\"framePoints\":["; bool first=true;
                 for(auto p:result.follow.debug_points) {

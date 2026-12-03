@@ -27,7 +27,8 @@ data class BigMapGeometry(
     val version: Int = 1,
     val framePoints: List<Double> = emptyList(), // Debug-only pairs in CURRENT captured frame pixels.
     val velocity: BigMapVelocity? = null,
-    val poseTimestampNs: Long? = null
+    val poseTimestampNs: Long? = null,
+    val clipRightPx: Int? = null // Optional right-panel clip boundary in captured frame pixels.
 ) {
     init {
         require(space.isNotBlank()) { "space must not be blank" }
@@ -53,6 +54,9 @@ data class BigMapGeometry(
             val limit = if (i % 2 == 0) frameWidth else frameHeight
             framePoints[i] >= 0.0 && framePoints[i] < limit
         }) { "invalid frame points" }
+        clipRightPx?.let {
+            require(it in 1 until frameWidth) { "clipRightPx must be in 1..${frameWidth - 1}: $it" }
+        }
 
         val det = matrix[0] * matrix[4] - matrix[1] * matrix[3]
         require(det.isFinite() && det > 0.0) { "matrix determinant must be positive: $det" }
@@ -116,6 +120,16 @@ data class BigMapGeometry(
 
     internal fun fitsDisplay(width: Int, height: Int): Boolean = width > 0 && height > 0 &&
         abs(width.toDouble() / height - frameWidth.toDouble() / frameHeight) <= 0.04
+
+    /**
+     * Right-panel clip boundary converted into display pixels, or null when no panel clip is active.
+     */
+    fun clipRightDisplayPx(displayWidth: Int, displayHeight: Int): Float? {
+        val clip = clipRightPx ?: return null
+        if (!fitsDisplay(displayWidth, displayHeight)) return null
+        val scale = displayHeight.toDouble() / frameHeight.toDouble()
+        return (clip * scale).toFloat().coerceIn(0f, displayWidth.toFloat())
+    }
 }
 
 data class DecodedBigMapGeometry(
@@ -144,11 +158,12 @@ private data class NativeBigMapGeometry(
     val inliers: Int, val matches: Int, val errorPx: Double, val support: Double,
     val framePoints: List<Double> = emptyList(),
     val velocity: BigMapVelocity? = null,
-    val poseTimestampNs: Long? = null
+    val poseTimestampNs: Long? = null,
+    val clipRightPx: Int? = null
 ) {
     fun validated(version: Int) = BigMapGeometry(space, reference, matrix, frameWidth, frameHeight,
         timestampSeconds, inliers, matches, errorPx, support, version, if (version == 2) framePoints else emptyList(),
-        velocity, poseTimestampNs)
+        velocity, poseTimestampNs, if (version == 2) clipRightPx else null)
 }
 
 object BigMapGeometryDecoder {
