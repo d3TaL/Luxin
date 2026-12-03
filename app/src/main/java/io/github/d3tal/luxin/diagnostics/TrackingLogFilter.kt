@@ -57,7 +57,7 @@ internal object TrackingLogFilter {
         "invalid_timestamp", "old_generation", "search_failed", "space_change", "suspect", "initial", "blend_small",
         "blend_three", "tracker_mode", "ok", "screen_change", "static_latch", "static_latch_pending", "static_release", "static_release_pending",
         "sift_fallback", "epoch_mismatch", "not_found", "frame_mismatch", "retain_expired", "invalid", "bridge_failed", "continuous", "measured_bridge", "failures",
-        "local", "global", "local_fallback", "local_failures",
+        "local", "global", "local_fallback", "local_failures", "track", "pending",
         "snapshot_conflict", "unbound_conflict", "cycle", "MOTION", "LEGACY", "draw", "monotonic", "last_draw"
     )
     private val nativeKinds = setOf("BigMap", "BigMapFollow", "BigMapControl", "BigMapV2", "BigMapSnapshot", "BigMapMotion")

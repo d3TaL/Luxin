@@ -256,6 +256,78 @@ void testFullSiftSplitTrackerEndToEnd() {
     assert(step3.overlayReady());
 }
 
+void require(bool cond, const char* expr) {
+    if (!cond) {
+        std::cerr << "Test assertion failed: " << expr << "\n";
+        std::abort();
+    }
+}
+
+void testCoarseFourUnitsPerPxMinimapAndNativeScale() {
+    cv::theRNG().state = 54321;
+    std::mt19937 rng(19);
+    std::uniform_int_distribution<int> noise_dist(55, 195);
+
+    // High-resolution canvas (1440x1440): 1 px = 4/3 map units (1440p minimap scale = 0.75).
+    // Downsampling 3x produces a 480x480 reference at upp = 4.0 (like regions-v1 surface_z11_*).
+    cv::Mat hi_res(1440, 1440, CV_8UC1);
+    for (int y = 0; y < 1440; ++y) {
+        for (int x = 0; x < 1440; ++x) {
+            hi_res.at<uchar>(y, x) = static_cast<uchar>(noise_dist(rng));
+        }
+    }
+    cv::GaussianBlur(hi_res, hi_res, cv::Size(13, 13), 3.0);
+    std::uniform_int_distribution<int> pos_dist(60, 1380);
+    std::uniform_int_distribution<int> rad_dist(10, 34);
+    std::uniform_int_distribution<int> col_dist(25, 235);
+    for (int i = 0; i < 450; ++i) {
+        cv::circle(hi_res, cv::Point(pos_dist(rng), pos_dist(rng)), rad_dist(rng),
+                   cv::Scalar(col_dist(rng)), -1, cv::LINE_AA);
+    }
+    cv::GaussianBlur(hi_res, hi_res, cv::Size(5, 5), 1.2);
+
+    cv::Mat ref_gray;
+    cv::resize(hi_res, ref_gray, cv::Size(480, 480), 0.0, 0.0, cv::INTER_AREA);
+    cv::Mat full_mask(480, 480, CV_8UC1, cv::Scalar(255));
+
+    auto ref_coarse = std::make_shared<LayerReference>(
+        "surface_z11", "twt702", "SURFACE", ref_gray, full_mask, full_mask, 4.0, 1000.0, -2000.0);
+    // unit_scale = 0.75 (1440p); 360x360 minimap crop exercises adaptive up = 1 and FramePixels RANSAC.
+    SplitTracker tracker({ref_coarse}, 0.75);
+
+    cv::Mat ring_mask = cv::Mat::zeros(360, 360, CV_8UC1);
+    cv::circle(ring_mask, cv::Point(180, 180), 164, cv::Scalar(255), -1);
+    cv::circle(ring_mask, cv::Point(180, 180), 28, cv::Scalar(0), -1);
+
+    auto makeCropAt = [&](int hi_cx, int hi_cy) {
+        cv::Mat crop = hi_res(cv::Rect(hi_cx - 180, hi_cy - 180, 360, 360)).clone();
+        return MinimapCrop::fromGrayCrop(crop, ring_mask, 180.0, 180.0, 1.0);
+    };
+
+    // hi_res center (721, 721) maps to ref pixel (240.0, 240.0) -> Kongying (1960.0, -1040.0).
+    MinimapCrop mm1 = makeCropAt(721, 721);
+    auto step1 = tracker.update(mm1, 0.0);
+    require(!step1.has_position && step1.position_mode == "pending", "step1 pending");
+    require(step1.search_mode == "global", "step1 global");
+
+    auto step2 = tracker.update(mm1, 0.5);
+    require(step2.has_position && step2.position_mode == "found", "step2 found");
+    require(std::abs(step2.position.x - 1960.0) < 2.5, "step2 x accuracy");
+    require(std::abs(step2.position.y - (-1040.0)) < 2.5, "step2 y accuracy");
+    require(std::abs(step2.position.scale - 0.75) < 0.03, "step2 scale accuracy");
+    require(step2.layer.mode == "pending", "step2 layer pending");
+
+    // Shift by (+6, +6) crop px = (+2, +2) ref px = (+8, +8) map units -> (1968.0, -1032.0).
+    MinimapCrop mm2 = makeCropAt(727, 727);
+    auto step3 = tracker.update(mm2, 1.0);
+    require(step3.has_position && step3.position_mode == "track", "step3 track");
+    require(step3.search_mode == "local", "step3 local");
+    require(std::abs(step3.position.x - 1968.0) < 2.5, "step3 x accuracy");
+    require(std::abs(step3.position.y - (-1032.0)) < 2.5, "step3 y accuracy");
+    require(step3.layer.mode == "known" && step3.layer.layer == "SURFACE", "step3 layer known");
+    require(step3.overlayReady(), "step3 overlayReady");
+}
+
 } // namespace
 
 int main() {
@@ -263,6 +335,7 @@ int main() {
     testSmallSceneSupportAndPoseMatrix();
     testAppearanceAndLayerLatch();
     testFullSiftSplitTrackerEndToEnd();
+    testCoarseFourUnitsPerPxMinimapAndNativeScale();
     std::cout << "All C++ SplitTracker tests passed!\n";
     return 0;
 }

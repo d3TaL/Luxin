@@ -41,6 +41,10 @@ class TrackingLogFilterTest {
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=4.10.0 threads=1"), pid)!!.contains("threads=1"))
         val unsafe = TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=/data/private uid=123 x=42 matrix=[1,0]"), pid)!!
         assertFalse(unsafe.contains("opencv=") || unsafe.contains("uid=") || unsafe.contains("x=") || unsafe.contains("matrix="))
+        val minimapTrack = "BigMap stage=minimap frame=3120x1440 mode=track searchMode=local inliers=31 nativeMs=95.3"
+        assertTrue(TrackingLogFilter.sanitize(native(minimapTrack), pid)!!.endsWith(minimapTrack))
+        val minimapPending = "BigMap stage=minimap frame=3120x1440 mode=pending searchMode=global inliers=0 nativeMs=131.4"
+        assertTrue(TrackingLogFilter.sanitize(native(minimapPending), pid)!!.endsWith(minimapPending))
     }
 
     @Test

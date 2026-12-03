@@ -50,8 +50,13 @@ void extractQueryFeatures(
     }
     cv::Mat img_up;
     cv::Mat mask_up;
-    cv::resize(mm.gray, img_up, cv::Size(), up, up, cv::INTER_CUBIC);
-    cv::resize(mm.mask, mask_up, cv::Size(), up, up, cv::INTER_NEAREST);
+    if (up == 1) {
+        img_up = mm.gray;
+        mask_up = mm.mask;
+    } else {
+        cv::resize(mm.gray, img_up, cv::Size(), up, up, cv::INTER_CUBIC);
+        cv::resize(mm.mask, mask_up, cv::Size(), up, up, cv::INTER_NEAREST);
+    }
 
     std::vector<cv::KeyPoint> kps;
     createSift()->detectAndCompute(img_up, mask_up, kps, out_descriptors);
@@ -1070,7 +1075,9 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
 
     std::vector<cv::Point2f> query_points;
     cv::Mat query_descriptors;
-    extractQueryFeatures(mm, 2, query_points, query_descriptors);
+    // Skip 2x upscaling on 1080p/1440p minimaps (>=256 px), keep 2x for small crops (<=720p).
+    const int up = (mm.gray.rows >= 256 && mm.gray.cols >= 256) ? 1 : 2;
+    extractQueryFeatures(mm, up, query_points, query_descriptors);
 
     const double radius = std::max(30.0, 35.0 * std::max(0.0, dt));
     const std::string search = has_hint_ ? "local" : "global";
@@ -1092,7 +1099,11 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
         }
         const PositionFix* hint_ptr = has_hint_ ? &hint_ : nullptr;
         Registration reg;
-        if (model->registerQuery(query_points, query_descriptors, mm, unit_, hint_ptr, radius, reg)) {
+        // FramePixels threshold (4.0 * unit_ = 3.0 mm_px @ 1440p) stays invariant to reference upp.
+        if (model->registerQuery(
+                query_points, query_descriptors, mm, unit_, hint_ptr, radius, reg,
+                0.8, 3.4, ReferenceFeatureSpace::StandardSift,
+                RansacErrorSpace::FramePixels, 4.0)) {
             PositionFix fix;
             if (positionFromRegistration(*model, reg, mm, gates_, fix)) {
                 positions.push_back(fix);

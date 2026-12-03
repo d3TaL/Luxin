@@ -617,7 +617,11 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
             ctx->frame_height = frame_bgr.rows;
             ctx->last_spec = spec;
         }
+        const auto update_start = DiagnosticClock::now();
         auto res = ctx->tracker->update(mm, static_cast<double>(timestamp_s));
+        LOGI("BigMap stage=minimap frame=%dx%d mode=%s searchMode=%s inliers=%d nativeMs=%.1f",
+            frame_bgr.cols, frame_bgr.rows, res.position_mode.c_str(), res.search_mode.c_str(),
+            res.has_position ? res.position.inliers : 0, diagnosticMs(update_start));
 
         std::ostringstream os;
         os << "{"
