@@ -44,6 +44,12 @@ struct BigMapRegistrationStats {
     bool global_fallback = false;
     int local_refs_checked = 0;
     int global_refs_checked = 0;
+    int ref_features_checked = 0;
+    int chunks_checked = 0;
+    int hough_hyps = 0;
+    double chunk_gather_ms = 0.0;
+    double verify_match_ms = 0.0;
+    double verify_mask_ms = 0.0;
 };
 
 struct BigMapRegistrationHint {

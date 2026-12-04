@@ -120,6 +120,12 @@ struct PackV2LayerInfo {
     uint32_t flags = 0;
 };
 
+struct MinimapSearchStats {
+    int ref_features_checked = 0;
+    int chunks_checked = 0;
+    int layers_checked = 0;
+};
+
 /**
  * Memory-mapped offline Pack v2: zero PNG-SIFT on device.
  * - Global big-map search: PCA-64 + int8 IVF -> top-k -> 1-pt Hough -> top-5 spatial-chunk verification.
@@ -159,7 +165,8 @@ public:
         const PositionFix* hint,
         double radius,
         const SplitGates& gates,
-        std::vector<PositionFix>& out_positions
+        std::vector<PositionFix>& out_positions,
+        MinimapSearchStats* stats = nullptr
     ) const;
 
     LayerDecision classifyMinimapLayer(

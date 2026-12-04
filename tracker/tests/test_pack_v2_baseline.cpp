@@ -1,0 +1,466 @@
+#include "luxin/pack_v2.hpp"
+
+#include <opencv2/core.hpp>
+#include <opencv2/features2d.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#ifdef __unix__
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+
+#define REQUIRE(cond)                                                                         \
+    do {                                                                                      \
+        if (!(cond)) {                                                                        \
+            std::cerr << "REQUIRE failed at " << __FILE__ << ":" << __LINE__ << ": " #cond    \
+                      << "\n";                                                                \
+            return 1;                                                                         \
+        }                                                                                     \
+    } while (0)
+
+namespace {
+
+cv::Mat syntheticReference() {
+    cv::Mat img(1200, 1200, CV_8UC1, cv::Scalar(120));
+    cv::RNG rng(42);
+    for (int i = 0; i < 600; ++i) {
+        const cv::Point c(rng.uniform(40, 1160), rng.uniform(40, 1160));
+        const int r = rng.uniform(6, 28);
+        const int v = rng.uniform(20, 240);
+        if (i % 3 == 0) {
+            cv::circle(img, c, r, cv::Scalar(v), -1, cv::LINE_AA);
+        } else if (i % 3 == 1) {
+            cv::rectangle(img, cv::Rect(c.x - r, c.y - r / 2, r * 2, r), cv::Scalar(v), -1);
+        } else {
+            cv::line(img, c, cv::Point(c.x + rng.uniform(-35, 35), c.y + rng.uniform(-35, 35)),
+                     cv::Scalar(v), rng.uniform(2, 5), cv::LINE_AA);
+        }
+    }
+    return img;
+}
+
+bool writeSyntheticPackV2(const fs::path& pack_dir, const cv::Mat& reference) {
+    fs::create_directories(pack_dir);
+    cv::Mat mask(reference.size(), CV_8UC1, cv::Scalar(255));
+
+    auto sift = cv::SIFT::create(0, 3, 0.02);
+    std::vector<cv::KeyPoint> raw_kps;
+    sift->detect(reference, raw_kps, mask);
+    auto ukps = luxin::dedupeUprightKeypoints(raw_kps);
+    cv::Mat bm_desc128;
+    sift->compute(reference, ukps, bm_desc128);
+    luxin::convertToRootSift(bm_desc128);
+
+    std::vector<cv::KeyPoint> mm_kps;
+    cv::Mat mm_desc128;
+    sift->detectAndCompute(reference, mask, mm_kps, mm_desc128);
+    if (ukps.size() < 100 || mm_kps.size() < 100) return false;
+
+    const uint32_t n_bm = static_cast<uint32_t>(ukps.size());
+    const uint32_t n_mm = static_cast<uint32_t>(mm_kps.size());
+    std::vector<float> pca_mean(128, 0.0f);
+    std::vector<float> pca_comp(64 * 128, 0.0f);
+    for (int i = 0; i < 64; ++i) pca_comp[i * 128 + i] = 1.0f;
+
+    const float q_scale = 127.0f;
+    std::vector<float> bm_pca(n_bm * 64);
+    std::vector<int8_t> bm_i8(n_bm * 64);
+    std::vector<float> ivf_pts(n_bm * 3);
+    std::vector<float> chk_bm_pts(n_bm * 2);
+    std::vector<uint16_t> bm_layers(n_bm, 0);
+    for (uint32_t i = 0; i < n_bm; ++i) {
+        const float* src = bm_desc128.ptr<float>(static_cast<int>(i));
+        float n2 = 0.0f;
+        for (int c = 0; c < 64; ++c) n2 += src[c] * src[c];
+        const float inv = 1.0f / std::max(std::sqrt(n2), 1e-12f);
+        for (int c = 0; c < 64; ++c) {
+            const float v = src[c] * inv;
+            bm_pca[i * 64 + c] = v;
+            bm_i8[i * 64 + c] = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(v * q_scale)), -127, 127));
+        }
+        ivf_pts[i * 3] = ukps[i].pt.x;
+        ivf_pts[i * 3 + 1] = ukps[i].pt.y;
+        ivf_pts[i * 3 + 2] = ukps[i].size;
+        chk_bm_pts[i * 2] = ukps[i].pt.x;
+        chk_bm_pts[i * 2 + 1] = ukps[i].pt.y;
+    }
+
+    std::vector<float> chk_mm_pts(n_mm * 2);
+    std::vector<uint16_t> mm_layers(n_mm, 0);
+    std::vector<uint8_t> mm_u8(n_mm * 128);
+    for (uint32_t i = 0; i < n_mm; ++i) {
+        chk_mm_pts[i * 2] = mm_kps[i].pt.x;
+        chk_mm_pts[i * 2 + 1] = mm_kps[i].pt.y;
+        const float* src = mm_desc128.ptr<float>(static_cast<int>(i));
+        for (int c = 0; c < 128; ++c) {
+            mm_u8[i * 128 + c] = cv::saturate_cast<uchar>(std::lround(src[c]));
+        }
+    }
+
+    auto pad64 = [](std::vector<uint8_t>& buf) {
+        while ((buf.size() & 63u) != 0) buf.push_back(0);
+    };
+    auto appendBytes = [&](std::vector<uint8_t>& buf, const void* ptr, size_t n) -> uint64_t {
+        pad64(buf);
+        const uint64_t off = buf.size();
+        const auto* p = static_cast<const uint8_t*>(ptr);
+        buf.insert(buf.end(), p, p + n);
+        return off;
+    };
+
+    std::vector<uint8_t> cbuf(sizeof(luxin::ChunkV2Header), 0);
+    luxin::ChunkV2Header ch {};
+    std::memcpy(ch.magic, "LXNV2CHK", 8);
+    ch.version = luxin::kPackV2BinaryVersion;
+    ch.chunk_id = 0;
+    ch.cell_x = 0;
+    ch.cell_y = -1;
+    ch.pca_dim = 64;
+    ch.num_bm_features = n_bm;
+    ch.num_mm_features = n_mm;
+    ch.min_x = 1000.0;
+    ch.min_y = -400.0;
+    ch.max_x = 1000.0 + reference.cols * 2.0;
+    ch.max_y = -400.0 + reference.rows * 2.0;
+    ch.bm_pts_off = appendBytes(cbuf, chk_bm_pts.data(), chk_bm_pts.size() * sizeof(float));
+    ch.bm_layers_off = appendBytes(cbuf, bm_layers.data(), bm_layers.size() * sizeof(uint16_t));
+    ch.bm_desc_off = appendBytes(cbuf, bm_i8.data(), bm_i8.size());
+    ch.mm_pts_off = appendBytes(cbuf, chk_mm_pts.data(), chk_mm_pts.size() * sizeof(float));
+    ch.mm_layers_off = appendBytes(cbuf, mm_layers.data(), mm_layers.size() * sizeof(uint16_t));
+    ch.mm_desc_off = appendBytes(cbuf, mm_u8.data(), mm_u8.size());
+    pad64(cbuf);
+    ch.total_file_size = cbuf.size();
+    std::memcpy(cbuf.data(), &ch, sizeof(ch));
+    {
+        std::ofstream out(pack_dir / "chunk_0000.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(cbuf.data()), static_cast<std::streamsize>(cbuf.size()));
+        if (!out) return false;
+    }
+
+    std::string strings(1, '\0');
+    auto addStr = [&](const std::string& s) -> uint32_t {
+        const uint32_t off = static_cast<uint32_t>(strings.size());
+        strings.append(s);
+        strings.push_back('\0');
+        return off;
+    };
+    cv::Mat t_gray, t_mask;
+    cv::resize(reference, t_gray, cv::Size(256, 256), 0, 0, cv::INTER_AREA);
+    cv::resize(mask, t_mask, cv::Size(256, 256), 0, 0, cv::INTER_NEAREST);
+    std::vector<uint8_t> thumbs;
+    const uint64_t g_off = 0;
+    thumbs.insert(thumbs.end(), t_gray.data, t_gray.data + 256 * 256);
+    const uint64_t a_off = thumbs.size();
+    thumbs.insert(thumbs.end(), t_mask.data, t_mask.data + 256 * 256);
+    const uint64_t c_off = thumbs.size();
+    thumbs.insert(thumbs.end(), t_mask.data, t_mask.data + 256 * 256);
+
+    luxin::LayerRecordV2 lr {};
+    lr.id_str_off = addStr("surface");
+    lr.name_str_off = addStr("ref");
+    lr.space_str_off = addStr("space");
+    lr.units_per_px = 2.0;
+    lr.origin_x = 1000.0;
+    lr.origin_y = -400.0;
+    lr.width = static_cast<uint32_t>(reference.cols);
+    lr.height = static_cast<uint32_t>(reference.rows);
+    lr.thumb_w = 256;
+    lr.thumb_h = 256;
+    lr.thumb_gray_off = g_off;
+    lr.thumb_active_off = a_off;
+    lr.thumb_context_off = c_off;
+    lr.num_bm_features = n_bm;
+    lr.num_mm_features = n_mm;
+    lr.layer_flags = luxin::kPackV2LayerFlagBigMap | luxin::kPackV2LayerFlagMinimap;
+
+    luxin::ChunkDirRecordV2 cr {};
+    cr.chunk_id = 0;
+    cr.filename_str_off = addStr("chunk_0000.bin");
+    cr.space_str_off = lr.space_str_off;
+    cr.cell_x = 0;
+    cr.cell_y = -1;
+    cr.num_bm_features = n_bm;
+    cr.num_mm_features = n_mm;
+    cr.min_x = ch.min_x;
+    cr.min_y = ch.min_y;
+    cr.max_x = ch.max_x;
+    cr.max_y = ch.max_y;
+
+    std::vector<float> centroid(64, 0.0f);
+    for (uint32_t i = 0; i < n_bm; ++i)
+        for (int c = 0; c < 64; ++c) centroid[c] += bm_pca[i * 64 + c];
+    float cn2 = 0.0f;
+    for (int c = 0; c < 64; ++c) cn2 += centroid[c] * centroid[c];
+    for (int c = 0; c < 64; ++c) centroid[c] /= std::max(std::sqrt(cn2), 1e-12f);
+    uint32_t ivf_offs[2] = {0, n_bm};
+
+    std::vector<uint8_t> ibuf(sizeof(luxin::IndexV2Header), 0);
+    luxin::IndexV2Header ih {};
+    std::memcpy(ih.magic, "LXNV2IDX", 8);
+    ih.version = luxin::kPackV2BinaryVersion;
+    ih.pca_dim = 64;
+    ih.raw_dim = 128;
+    ih.nlist = 1;
+    ih.num_layers = 1;
+    ih.num_chunks = 1;
+    ih.num_bm_features = n_bm;
+    ih.chunk_size_units = 4096;
+    ih.q_scale = q_scale;
+    ih.strings_off = appendBytes(ibuf, strings.data(), strings.size());
+    ih.strings_size = strings.size();
+    ih.layers_off = appendBytes(ibuf, &lr, sizeof(lr));
+    ih.chunks_off = appendBytes(ibuf, &cr, sizeof(cr));
+    ih.pca_mean_off = appendBytes(ibuf, pca_mean.data(), pca_mean.size() * sizeof(float));
+    ih.pca_comp_off = appendBytes(ibuf, pca_comp.data(), pca_comp.size() * sizeof(float));
+    ih.ivf_centroids_off = appendBytes(ibuf, centroid.data(), centroid.size() * sizeof(float));
+    ih.ivf_offsets_off = appendBytes(ibuf, ivf_offs, sizeof(ivf_offs));
+    ih.ivf_pts_off = appendBytes(ibuf, ivf_pts.data(), ivf_pts.size() * sizeof(float));
+    ih.ivf_layers_off = appendBytes(ibuf, bm_layers.data(), bm_layers.size() * sizeof(uint16_t));
+    ih.ivf_desc_off = appendBytes(ibuf, bm_i8.data(), bm_i8.size());
+    ih.thumbs_off = appendBytes(ibuf, thumbs.data(), thumbs.size());
+    ih.thumbs_size = thumbs.size();
+    pad64(ibuf);
+    ih.total_file_size = ibuf.size();
+    std::memcpy(ibuf.data(), &ih, sizeof(ih));
+    {
+        std::ofstream out(pack_dir / "index_v2.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(ibuf.data()), static_cast<std::streamsize>(ibuf.size()));
+        if (!out) return false;
+    }
+    return true;
+}
+
+int runProcess(const std::vector<std::string>& args) {
+#ifdef __unix__
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& s : args) argv.push_back(const_cast<char*>(s.c_str()));
+    argv.push_back(nullptr);
+    const pid_t pid = ::fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        ::execv(argv[0], argv.data());
+        ::_exit(127);
+    }
+    int status = 0;
+    if (::waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#else
+    std::ostringstream cmd;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i) cmd << ' ';
+        cmd << '"' << args[i] << '"';
+    }
+    return std::system(cmd.str().c_str());
+#endif
+}
+
+std::string readFileText(const fs::path& p) {
+    std::ifstream ifs(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return ss.str();
+}
+
+void writeFileText(const fs::path& p, const std::string& content) {
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+std::vector<std::string> splitTabs(const std::string& line) {
+    std::vector<std::string> cols;
+    size_t start = 0;
+    while (true) {
+        const size_t tab = line.find('\t', start);
+        if (tab == std::string::npos) {
+            cols.push_back(line.substr(start));
+            break;
+        }
+        cols.push_back(line.substr(start, tab - start));
+        start = tab + 1;
+    }
+    return cols;
+}
+
+std::string mutateField(const std::string& tsv, const std::string& target_frame,
+                        const std::string& target_kind, size_t col_idx,
+                        const std::string& new_val, bool& mutated) {
+    mutated = false;
+    std::istringstream iss(tsv);
+    std::ostringstream oss;
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!mutated && !line.empty() && line[0] != '#') {
+            auto cols = splitTabs(line);
+            if (cols.size() > std::max<size_t>(1, col_idx) &&
+                cols[0] == target_frame && cols[1] == target_kind) {
+                cols[col_idx] = new_val;
+                for (size_t i = 0; i < cols.size(); ++i) {
+                    if (i) oss << '\t';
+                    oss << cols[i];
+                }
+                oss << '\n';
+                mutated = true;
+                continue;
+            }
+        }
+        oss << line << '\n';
+    }
+    return oss.str();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    REQUIRE(argc >= 2);
+    const std::string cli_bin = argv[1];
+
+#ifdef __unix__
+    const std::string unique_suffix = std::to_string(static_cast<long long>(::getpid()));
+#else
+    const std::string unique_suffix = "0";
+#endif
+    const fs::path tmp_dir = fs::temp_directory_path() / ("luxin_pack_v2_baseline_test_" + unique_suffix);
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(dir, e);
+        }
+    } cleanup{tmp_dir};
+
+    const cv::Mat reference = syntheticReference();
+    const fs::path pack_dir = tmp_dir / "pack";
+    REQUIRE(writeSyntheticPackV2(pack_dir, reference));
+
+    // Frame 0: BigMap view (1560x720) warped from reference so global, local, and localDrift all succeed.
+    cv::Mat bm_gray;
+    cv::Mat transform = (cv::Mat_<double>(2, 3) << 0.9, 0.0, 180.0, 0.0, 0.9, 90.0);
+    cv::warpAffine(reference, bm_gray, transform, cv::Size(1560, 720));
+    cv::Mat bm_bgr;
+    cv::cvtColor(bm_gray, bm_bgr, cv::COLOR_GRAY2BGR);
+    const fs::path frame_bm = tmp_dir / "frame_bigmap.png";
+    REQUIRE(cv::imwrite(frame_bm.string(), bm_bgr));
+
+    // Frame 1: 1560x720 canvas with a synthetic minimap patch centered at MinimapSpec::forFrameHeight(720).
+    // At height=720, unit_scale = 0.375; 1:1 ref patch has scale = 0.5 -> rel_scale = 1.333 in [0.8, 3.4].
+    cv::Mat mm_gray(720, 1560, CV_8UC1, cv::Scalar(20));
+    const auto spec = luxin::MinimapSpec::forFrameHeight(720);
+    const int cx = static_cast<int>(std::lround(spec.center_x));
+    const int cy = static_cast<int>(std::lround(spec.center_y));
+    const int half = 96;
+    cv::Mat patch = reference(cv::Rect(400 - half, 400 - half, half * 2, half * 2));
+    patch.copyTo(mm_gray(cv::Rect(cx - half, cy - half, half * 2, half * 2)));
+    cv::Mat mm_bgr;
+    cv::cvtColor(mm_gray, mm_bgr, cv::COLOR_GRAY2BGR);
+    const fs::path frame_mm = tmp_dir / "frame_minimap.png";
+    REQUIRE(cv::imwrite(frame_mm.string(), mm_bgr));
+
+    const fs::path timeline_path = tmp_dir / "timeline.tsv";
+    writeFileText(timeline_path, "0.0\tframe_bigmap.png\n1.0\tframe_minimap.png\n");
+
+    const fs::path golden_path = tmp_dir / "golden.tsv";
+
+    // 1. Write golden baseline via --frames
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--write", golden_path.string()
+    }) == 0);
+
+    const std::string golden = readFileText(golden_path);
+    REQUIRE(golden.find("0\tbigmap_global\tfound\tspace\tref\t") != std::string::npos);
+    REQUIRE(golden.find("0\tbigmap_local\tfound\tspace\tref\t") != std::string::npos);
+    REQUIRE(golden.find("0\tbigmap_local_drift\tfound\tspace\tref\t") != std::string::npos);
+    REQUIRE(golden.find("1\tminimap_global_1\tpending\tglobal\t0\t") != std::string::npos);
+    REQUIRE(golden.find("1\tminimap_global_2\tfound\tglobal\t1\tspace\t") != std::string::npos);
+    REQUIRE(golden.find("1\tminimap_local\ttrack\tlocal\t1\tspace\t") != std::string::npos);
+
+    // 2. Strict bit-exact --compare via --frames
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--compare", golden_path.string()
+    }) == 0);
+
+    // 3. Strict bit-exact --compare via --timeline
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--timeline", timeline_path.string(),
+        "--compare", golden_path.string()
+    }) == 0);
+
+    // 4. Breaking an integer field (inliers on bigmap_global) must fail --compare
+    bool mutated = false;
+    const fs::path broken_int = tmp_dir / "broken_int.tsv";
+    writeFileText(broken_int, mutateField(golden, "0", "bigmap_global", 5, "999999", mutated));
+    REQUIRE(mutated);
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--compare", broken_int.string()
+    }) != 0);
+
+    // 5. Perturbing a float (m00 on bigmap_global by +1e-5) fails strict --compare (tol=0) and passes with --tol 1e-4
+    std::string orig_m00;
+    {
+        std::istringstream iss(golden);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line[0] != '#') {
+                auto cols = splitTabs(line);
+                if (cols.size() == 15 && cols[0] == "0" && cols[1] == "bigmap_global") {
+                    orig_m00 = cols[9];
+                    break;
+                }
+            }
+        }
+    }
+    REQUIRE(!orig_m00.empty());
+    std::ostringstream perturbed;
+    perturbed.imbue(std::locale::classic());
+    perturbed << std::setprecision(17) << (std::stod(orig_m00) + 1e-5);
+    const fs::path broken_float = tmp_dir / "broken_float.tsv";
+    writeFileText(broken_float, mutateField(golden, "0", "bigmap_global", 9, perturbed.str(), mutated));
+    REQUIRE(mutated);
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--compare", broken_float.string()
+    }) != 0);
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--compare", broken_float.string(),
+        "--tol", "1e-4"
+    }) == 0);
+
+    // 6. Breaking a minimap string field (position_mode on frame 1 minimap_local: track -> rejected) must fail --compare
+    const fs::path broken_mm = tmp_dir / "broken_mm.tsv";
+    writeFileText(broken_mm, mutateField(golden, "1", "minimap_local", 2, "rejected", mutated));
+    REQUIRE(mutated);
+    REQUIRE(runProcess({
+        cli_bin, "--pack", pack_dir.string(),
+        "--frames", frame_bm.string(), frame_mm.string(),
+        "--compare", broken_mm.string()
+    }) != 0);
+
+    std::cout << "pack_v2_baseline tests passed\n";
+    return 0;
+}

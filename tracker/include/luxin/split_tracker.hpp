@@ -140,6 +140,12 @@ struct TrackingStepResult {
     std::string search_mode = "global";     // "global", "local"
     LayerDecision layer;
     std::vector<PositionFix> candidates;
+    double features_ms = 0.0;
+    double match_ms = 0.0;
+    int query_features = 0;
+    int ref_features_checked = 0;
+    int chunks_checked = 0;
+    int layers_checked = 0;
 
     bool overlayReady() const {
         return has_position

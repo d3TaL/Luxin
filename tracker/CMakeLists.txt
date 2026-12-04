@@ -53,6 +53,8 @@ if(ANDROID)
     add_library(luxin_tracker_jni SHARED
         src/jni_bridge.cpp
     )
+    target_compile_options(luxin_tracker PRIVATE -O3)
+    target_compile_options(luxin_tracker_jni PRIVATE -O3)
     target_link_libraries(luxin_tracker_jni
         PRIVATE
             luxin_tracker
@@ -104,4 +106,11 @@ if(LUXIN_BUILD_TESTS AND NOT ANDROID)
         tests/benchmark_frames.cpp
     )
     target_link_libraries(benchmark_frames PRIVATE luxin_tracker)
+
+    add_executable(pack_v2_baseline tests/pack_v2_baseline.cpp)
+    target_link_libraries(pack_v2_baseline PRIVATE luxin_tracker)
+
+    add_executable(test_pack_v2_baseline tests/test_pack_v2_baseline.cpp)
+    target_link_libraries(test_pack_v2_baseline PRIVATE luxin_tracker)
+    add_test(NAME test_pack_v2_baseline COMMAND test_pack_v2_baseline $<TARGET_FILE:pack_v2_baseline>)
 endif()

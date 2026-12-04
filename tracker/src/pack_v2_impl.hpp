@@ -475,13 +475,27 @@ struct PackV2::Impl {
         double min_scale_ratio,
         double max_scale_ratio,
         BigMapGeometry& out_geom,
-        double& out_score
+        double& out_score,
+        BigMapRegistrationStats* stats = nullptr
     ) const {
         if (lid >= layers.size()) return false;
         const auto& lm = layers[lid];
         if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0) return false;
 
+        struct ScopeTimer {
+            double* target = nullptr;
+            PackClock::time_point start = PackClock::now();
+            void finish() {
+                if (target) {
+                    *target += std::chrono::duration<double, std::milli>(PackClock::now() - start).count();
+                    target = nullptr;
+                }
+            }
+            ~ScopeTimer() { finish(); }
+        };
+
         // Collect matching chunk features in world AABB for layer `lid`
+        const auto t_gather0 = PackClock::now();
         std::vector<cv::Point2f> ref_pts;
         std::vector<const int8_t*> ref_descs;
         std::vector<int32_t> ref_n2;
@@ -498,6 +512,7 @@ struct PackV2::Impl {
                 cm.max_y < win_min_y || cm.min_y > win_max_y) {
                 continue;
             }
+            if (stats) ++stats->chunks_checked;
             auto mc = getChunk(cm.chunk_id);
             if (!mc) continue;
             pinned_chunks.push_back(mc);
@@ -513,7 +528,13 @@ struct PackV2::Impl {
                 ref_n2.push_back(norm2I8_64(dp));
             }
         }
+        if (stats) {
+            stats->ref_features_checked += static_cast<int>(ref_pts.size());
+            stats->chunk_gather_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_gather0).count();
+        }
         if (ref_pts.size() < 12) return false;
+
+        ScopeTimer match_timer{stats ? &stats->verify_match_ms : nullptr, PackClock::now()};
 
         // Exact int8[64] k=2 matching + ratio 0.8 (d1^2 * 25 < d2^2 * 16)
         struct MatchItem { int q; int r; int32_t d2; };
@@ -614,7 +635,9 @@ struct PackV2::Impl {
         std::vector<cv::Point2f> hull;
         cv::convexHull(inlier_pts, hull);
         const double area = cv::contourArea(hull);
+        match_timer.finish();
 
+        ScopeTimer mask_timer{stats ? &stats->verify_mask_ms : nullptr, PackClock::now()};
         cv::Mat visible;
         const cv::Mat M_thumb = lm.scaledMatrixForThumb(M);
         cv::warpAffine(lm.thumbContextMat(), visible, M_thumb, frame_size,
@@ -896,6 +919,7 @@ BigMapGeometry PackV2::registerBigMap(
 
         if (min_r < max_r) {
             const auto t_loc0 = PackClock::now();
+            const double mask_before = stats ? stats->verify_mask_ms : 0.0;
             std::vector<VerifiedCand> local_cands;
             int local_checked = 0;
             for (uint16_t lid = 0; lid < impl_->layers.size(); ++lid) {
@@ -918,15 +942,18 @@ BigMapGeometry PackV2::registerBigMap(
                         lid, q_pts, q_i8, q_n2, frame.size(), ui_mask, timestamp_seconds, unit_scale,
                         hint->center_x - win_hx, hint->center_y - win_hy,
                         hint->center_x + win_hx, hint->center_y + win_hy,
-                        min_r, max_r, g, sc)) {
+                        min_r, max_r, g, sc, stats)) {
                     local_cands.push_back({std::move(g), sc});
                 }
             }
             const auto t_loc1 = PackClock::now();
             if (stats) {
+                const double local_total_ms = std::chrono::duration<double, std::milli>(t_loc1 - t_loc0).count();
+                const double local_mask_ms = std::max(0.0, stats->verify_mask_ms - mask_before);
                 stats->local_attempted = true;
                 stats->local_refs_checked = local_checked;
-                stats->matching_ms += std::chrono::duration<double, std::milli>(t_loc1 - t_loc0).count();
+                stats->matching_ms += std::max(0.0, local_total_ms - local_mask_ms);
+                stats->validation_ms += local_mask_ms;
             }
             auto loc_res = selectBest(local_cands);
             if (loc_res.mode == "found") {
@@ -1103,6 +1130,9 @@ BigMapGeometry PackV2::registerBigMap(
     }
 
     const auto t_hough = PackClock::now();
+    if (stats) {
+        stats->hough_hyps = static_cast<int>(hyps.size());
+    }
 
     // Verify top-K Hough hypotheses against spatial chunks
     std::vector<VerifiedCand> global_cands;
@@ -1117,7 +1147,7 @@ BigMapGeometry PackV2::registerBigMap(
         if (impl_->verifyLayerFromChunks(
                 hyp.lid, q_pts, q_i8, q_n2, frame.size(), ui_mask, timestamp_seconds, unit_scale,
                 hyp.xc - half_w, hyp.yc - half_h, hyp.xc + half_w, hyp.yc + half_h,
-                0.1, 6.0, g, sc)) {
+                0.1, 6.0, g, sc, stats)) {
             global_cands.push_back({std::move(g), sc});
         }
     }
@@ -1138,9 +1168,11 @@ void PackV2::findMinimapCandidates(
     const PositionFix* hint,
     double radius,
     const SplitGates& gates,
-    std::vector<PositionFix>& out_positions
+    std::vector<PositionFix>& out_positions,
+    MinimapSearchStats* stats
 ) const {
     out_positions.clear();
+    if (stats) *stats = MinimapSearchStats{};
     if (!isValid() || query_points.size() < 6 || query_descriptors_f32.empty() ||
         query_descriptors_f32.cols != 128) {
         return;
@@ -1171,6 +1203,7 @@ void PackV2::findMinimapCandidates(
                 continue;
             }
         }
+        if (stats) ++stats->chunks_checked;
         auto mc = impl_->getChunk(cm.chunk_id);
         if (!mc) continue;
         pinned.push_back(mc);
@@ -1188,11 +1221,13 @@ void PackV2::findMinimapCandidates(
                 if (std::abs(wx - hint->x) > pad || std::abs(wy - hint->y) > pad) continue;
             }
             per_layer[lid].emplace_back(cv::Point2f(rx, ry), mc->mm_desc + static_cast<size_t>(i) * 128);
+            if (stats) ++stats->ref_features_checked;
         }
     }
 
     for (const auto& [lid, rfeats] : per_layer) {
         if (rfeats.size() < 6) continue;
+        if (stats) ++stats->layers_checked;
         const auto& lm = impl_->layers[lid];
         struct MHit { int q; int r; int32_t d2; };
         std::vector<MHit> good;
@@ -1438,24 +1473,35 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     const double dt = has_last_t_ ? (timestamp_s - last_t_) : 0.0;
     if (dt > 2.0) has_hint_ = false;
 
+    const auto t0 = PackClock::now();
     const int up = (mm.gray.rows >= 256 && mm.gray.cols >= 256) ? 1 : 2;
     std::vector<cv::Point2f> q_pts;
     cv::Mat q_desc;
     extractMinimapQueryU8(mm, up, q_pts, q_desc);
+    const auto t_feat = PackClock::now();
 
     const double radius = std::max(30.0, 35.0 * std::max(0.0, dt));
     const std::string search = has_hint_ ? "local" : "global";
 
     std::vector<PositionFix> positions;
+    MinimapSearchStats mm_stats;
     if (pack_) {
-        pack_->findMinimapCandidates(q_pts, q_desc, mm, unit_, has_hint_ ? &hint_ : nullptr, radius, gates_, positions);
+        pack_->findMinimapCandidates(
+            q_pts, q_desc, mm, unit_, has_hint_ ? &hint_ : nullptr, radius, gates_, positions, &mm_stats);
     }
+    const auto t_match = PackClock::now();
 
     PositionFix best;
     auto [has_best, mode] = choosePosition(positions, gates_, best);
     TrackingStepResult out;
     out.search_mode = search;
     out.candidates = positions;
+    out.features_ms = std::chrono::duration<double, std::milli>(t_feat - t0).count();
+    out.match_ms = std::chrono::duration<double, std::milli>(t_match - t_feat).count();
+    out.query_features = static_cast<int>(q_pts.size());
+    out.ref_features_checked = mm_stats.ref_features_checked;
+    out.chunks_checked = mm_stats.chunks_checked;
+    out.layers_checked = mm_stats.layers_checked;
     if (!has_best) {
         has_pending_ = false;
         ++failures_;

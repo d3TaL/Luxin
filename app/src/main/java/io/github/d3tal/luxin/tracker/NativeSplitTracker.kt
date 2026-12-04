@@ -28,6 +28,24 @@ class NativeSplitTracker(unitScale: Double = 0.0) : Closeable {
     }
 
     @Synchronized
+    fun benchmarkPackV2Json(
+        frameBitmap: Bitmap,
+        warmupRuns: Int = 1,
+        measuredRuns: Int = 3,
+        ringXyr: FloatArray? = MinimapCalibrationStore.current.value?.let {
+            floatArrayOf(it.cx, it.cy, it.r)
+        }
+    ): String {
+        if (handle == 0L) return "{\"error\":\"closed tracker\"}"
+        require(warmupRuns >= 0 && measuredRuns >= 1) { "Invalid benchmark run counts" }
+        val ring = ringXyr?.copyOf()
+        if (ring != null && (ring.size != 3 || ring.any { !it.isFinite() } || ring[2] <= 0f)) {
+            return "{\"error\":\"invalid minimap ring\"}"
+        }
+        return nativeBenchmarkPackV2(handle, frameBitmap, warmupRuns, measuredRuns, ring)
+    }
+
+    @Synchronized
     fun addLayerReference(
         name: String,
         space: String,
@@ -156,6 +174,13 @@ class NativeSplitTracker(unitScale: Double = 0.0) : Closeable {
     private external fun nativeDestroy(handle: Long)
     private external fun nativeReset(handle: Long)
     private external fun nativeLoadPackV2(handle: Long, directoryPath: String, indexFile: String): Boolean
+    private external fun nativeBenchmarkPackV2(
+        handle: Long,
+        frameBitmap: Bitmap,
+        warmupRuns: Int,
+        measuredRuns: Int,
+        ringXyr: FloatArray?
+    ): String
     private external fun nativeAddLayerReferenceFromFiles(
         handle: Long,
         name: String,

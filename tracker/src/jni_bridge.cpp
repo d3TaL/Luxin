@@ -218,12 +218,19 @@ static jstring motionUpdate(
                 ? "global"
                 : (stats.abs_registration.global_fallback ? "local_fallback" : "local");
             LOGI("BigMapMotion stage=abs_result tsNs=%lld outcome=%s absReason=%s mode=%s searchMode=%s jumpPx=%.6f conflicts=%u chainEpoch=%llu "
-                 "features=%.1f match=%.1f validate=%.1f keypoints=%d searchMs=%.1f",
+                 "features=%.1f match=%.1f validate=%.1f keypoints=%d searchMs=%.1f "
+                 "localRefs=%d globalRefs=%d refFeatures=%d chunks=%d houghHyps=%d "
+                 "chunkGatherMs=%.1f verifyMatchMs=%.1f verifyMaskMs=%.1f",
                  (long long)timestamp_ns,stats.absolute,stats.abs_reason,stats.abs_mode,search_mode,stats.jump_3120,
                  stats.abs_conflicts,(unsigned long long)stats.epoch,
                  stats.abs_registration.features_ms,stats.abs_registration.matching_ms,
                  stats.abs_registration.validation_ms,stats.abs_registration.query_features,
-                 stats.abs_search_ms);
+                 stats.abs_search_ms,
+                 stats.abs_registration.local_refs_checked,stats.abs_registration.global_refs_checked,
+                 stats.abs_registration.ref_features_checked,stats.abs_registration.chunks_checked,
+                 stats.abs_registration.hough_hyps,
+                 stats.abs_registration.chunk_gather_ms,stats.abs_registration.verify_match_ms,
+                 stats.abs_registration.verify_mask_ms);
             const std::string outcome(stats.absolute);
             if (outcome=="initial" || outcome=="blend_small" || outcome=="blend_three")
                 LOGI("BigMapMotion stage=abs_apply tsNs=%lld outcome=%s recovery_ms=%.3f",(long long)timestamp_ns,stats.absolute,stats.recovery_ms);
@@ -443,7 +450,18 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeCreate(
         ctx->unit_scale = unit_scale;
     }
     ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, ctx->unit_scale);
-    LOGI("BigMapMotion stage=init opencv=%s threads=%d", cv::getVersionString().c_str(), cv::getNumThreads());
+#ifdef __OPTIMIZE__
+    constexpr int kOpt = 1;
+#else
+    constexpr int kOpt = 0;
+#endif
+#ifdef __clang_major__
+    LOGI("BigMapMotion stage=init opencv=%s threads=%d opt=%d clang=%d",
+         cv::getVersionString().c_str(), cv::getNumThreads(), kOpt, __clang_major__);
+#else
+    LOGI("BigMapMotion stage=init opencv=%s threads=%d opt=%d",
+         cv::getVersionString().c_str(), cv::getNumThreads(), kOpt);
+#endif
     return reinterpret_cast<jlong>(ctx);
 }
 
@@ -504,7 +522,9 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeLoadPackV2(
         ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, ctx->unit_scale);
         ctx->bigmap.reset();
         ctx->motion.setPackV2(ctx->pack_v2);
-        LOGI("BigMap stage=reset reason=reference_added nativeMs=%.1f", diagnosticMs(load_start));
+        LOGI("BigMap stage=reset reason=reference_added schemaVersion=2 layers=%zu chunks=%zu bmFeatures=%zu nativeMs=%.1f",
+             ctx->pack_v2->layerCount(), ctx->pack_v2->chunkCount(), ctx->pack_v2->totalBigMapFeatures(),
+             diagnosticMs(load_start));
         return JNI_TRUE;
     } catch (const std::exception& e) {
         LOGE("Exception in nativeLoadPackV2: %s", e.what());
@@ -672,9 +692,12 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
         auto res = use_v2
             ? ctx->minimap_v2->update(mm, static_cast<double>(timestamp_s))
             : ctx->tracker->update(mm, static_cast<double>(timestamp_s));
-        LOGI("BigMap stage=minimap frame=%dx%d mode=%s searchMode=%s inliers=%d nativeMs=%.1f",
+        LOGI("BigMap stage=minimap frame=%dx%d mode=%s searchMode=%s inliers=%d nativeMs=%.1f "
+             "featuresMs=%.1f matchMs=%.1f keypoints=%d refFeatures=%d chunks=%d layers=%d",
             frame_bgr.cols, frame_bgr.rows, res.position_mode.c_str(), res.search_mode.c_str(),
-            res.has_position ? res.position.inliers : 0, diagnosticMs(update_start));
+            res.has_position ? res.position.inliers : 0, diagnosticMs(update_start),
+            res.features_ms, res.match_ms, res.query_features,
+            res.ref_features_checked, res.chunks_checked, res.layers_checked);
 
         std::ostringstream os;
         os << "{"
@@ -701,6 +724,276 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
         return env->NewStringUTF("{\"error\":\"native frame update failed\"}");
     } catch (...) {
         return env->NewStringUTF("{\"error\":\"native frame update failed\"}");
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeBenchmarkPackV2(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jobject frame_bitmap,
+    jint warmup_runs,
+    jint measured_runs,
+    jfloatArray ring_xyr
+) {
+    auto* ctx = reinterpret_cast<NativeTrackerContext*>(handle);
+    if (!ctx || !frame_bitmap) {
+        return env->NewStringUTF("{\"error\":\"null context or bitmap\"}");
+    }
+
+    try {
+        cv::setNumThreads(1);
+
+        std::shared_ptr<luxin::PackV2> pack;
+        double unit_scale_override = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            pack = ctx->pack_v2;
+            unit_scale_override = ctx->unit_scale_override;
+        }
+        if (!pack || !pack->isValid()) {
+            return env->NewStringUTF("{\"error\":\"pack v2 not loaded\"}");
+        }
+
+        cv::Mat frame_bgr;
+        if (!bitmapToBgrMat(env, frame_bitmap, frame_bgr)) {
+            return env->NewStringUTF("{\"error\":\"failed to lock RGBA_8888 bitmap\"}");
+        }
+
+        auto spec = luxin::MinimapSpec::forFrameHeight(frame_bgr.rows);
+        if (ring_xyr != nullptr) {
+            if (env->GetArrayLength(ring_xyr) != 3) {
+                return env->NewStringUTF("{\"error\":\"invalid minimap ring\"}");
+            }
+            jfloat ring[3];
+            env->GetFloatArrayRegion(ring_xyr, 0, 3, ring);
+            if (env->ExceptionCheck()) return nullptr;
+            if (!std::isfinite(ring[0]) || !std::isfinite(ring[1]) || !std::isfinite(ring[2]) || ring[2] <= 0.0f) {
+                return env->NewStringUTF("{\"error\":\"invalid minimap ring\"}");
+            }
+            spec.center_x = ring[0];
+            spec.center_y = ring[1];
+            spec.radius = ring[2];
+        }
+
+        const int warmup_eff = std::clamp(static_cast<int>(warmup_runs), 0, 10);
+        const int measured_eff = std::clamp(static_cast<int>(measured_runs), 1, 20);
+        const int total_runs = warmup_eff + measured_eff;
+
+        auto buildHint = [&](const luxin::BigMapGeometry& g, double drift_px, double scale_mul,
+                             luxin::BigMapRegistrationHint& out_hint) -> bool {
+            if (g.mode != "found" || g.space.empty() || g.matrix.empty() ||
+                g.matrix.rows != 2 || g.matrix.cols != 3 || g.matrix.type() != CV_64F ||
+                !cv::checkRange(g.matrix)) {
+                return false;
+            }
+            const double scale = std::hypot(g.matrix.at<double>(0, 0), g.matrix.at<double>(1, 0));
+            if (!std::isfinite(scale) || scale <= 1e-6) return false;
+            cv::Mat inv;
+            cv::invertAffineTransform(g.matrix, inv);
+            if (inv.empty() || !cv::checkRange(inv)) return false;
+            const double px = frame_bgr.cols * 0.5 + drift_px;
+            const double py = frame_bgr.rows * 0.5 + drift_px;
+            const double cx = inv.at<double>(0, 0) * px + inv.at<double>(0, 1) * py + inv.at<double>(0, 2);
+            const double cy = inv.at<double>(1, 0) * px + inv.at<double>(1, 1) * py + inv.at<double>(1, 2);
+            if (!std::isfinite(cx) || !std::isfinite(cy)) return false;
+            out_hint = luxin::BigMapRegistrationHint{};
+            out_hint.space = g.space;
+            out_hint.center_x = cx;
+            out_hint.center_y = cy;
+            out_hint.scale = scale * scale_mul;
+            out_hint.fallback_to_global = false;
+            return true;
+        };
+
+        struct StageBench {
+            std::string mode = "skipped";
+            int inliers = 0;
+            int keypoints = 0;
+            int ref_features = 0;
+            int chunks = 0;
+            int refs_checked = 0;
+            std::vector<double> total_ms;
+            std::vector<double> feat_ms;
+            std::vector<double> match_ms;
+            std::vector<double> val_ms;
+
+            void add(const std::string& m, int inl, int kp, int rf, int ch, int rc,
+                     double tot, double ft, double mt, double vl) {
+                mode = m;
+                inliers = inl;
+                keypoints = kp;
+                ref_features = rf;
+                chunks = ch;
+                refs_checked = rc;
+                total_ms.push_back(tot);
+                feat_ms.push_back(ft);
+                match_ms.push_back(mt);
+                val_ms.push_back(vl);
+            }
+
+            static double calcMin(const std::vector<double>& v) {
+                return v.empty() ? 0.0 : *std::min_element(v.begin(), v.end());
+            }
+            static double calcMax(const std::vector<double>& v) {
+                return v.empty() ? 0.0 : *std::max_element(v.begin(), v.end());
+            }
+            static double calcMed(std::vector<double> v) {
+                if (v.empty()) return 0.0;
+                const size_t mid = v.size() / 2;
+                std::nth_element(v.begin(), v.begin() + mid, v.end());
+                const double hi = v[mid];
+                if (v.size() % 2 == 1) return hi;
+                const double lo = *std::max_element(v.begin(), v.begin() + mid);
+                return 0.5 * (lo + hi);
+            }
+
+            void writeJson(std::ostringstream& out) const {
+                out << "{"
+                    << "\"mode\":" << jsonString(mode)
+                    << ",\"inliers\":" << inliers
+                    << ",\"keypoints\":" << keypoints
+                    << ",\"refFeatures\":" << ref_features
+                    << ",\"chunks\":" << chunks
+                    << ",\"refsChecked\":" << refs_checked
+                    << ",\"minMs\":" << calcMin(total_ms)
+                    << ",\"medMs\":" << calcMed(total_ms)
+                    << ",\"maxMs\":" << calcMax(total_ms)
+                    << ",\"featuresMedMs\":" << calcMed(feat_ms)
+                    << ",\"matchMedMs\":" << calcMed(match_ms)
+                    << ",\"validateMedMs\":" << calcMed(val_ms)
+                    << "}";
+            }
+        };
+
+        StageBench b_global, b_local, b_local_drift, b_mm_global, b_mm_local;
+
+        for (int r = 0; r < total_runs; ++r) {
+            const bool record = (r >= warmup_eff);
+
+            luxin::BigMapRegistrationStats g_stats;
+            const auto t_g0 = DiagnosticClock::now();
+            const auto g_res = pack->registerBigMap(frame_bgr, 1.0 + r, nullptr, &g_stats);
+            const double g_ms = diagnosticMs(t_g0);
+            if (record) {
+                b_global.add(g_res.mode, g_res.inliers, g_stats.query_features,
+                             g_stats.ref_features_checked, g_stats.chunks_checked,
+                             g_stats.global_refs_checked,
+                             g_ms, g_stats.features_ms, g_stats.matching_ms, g_stats.validation_ms);
+            }
+
+            luxin::BigMapRegistrationHint hint_exact;
+            if (buildHint(g_res, 0.0, 1.0, hint_exact)) {
+                luxin::BigMapRegistrationStats l_stats;
+                const auto t_l0 = DiagnosticClock::now();
+                const auto l_res = pack->registerBigMap(frame_bgr, 100.0 + r, &hint_exact, &l_stats);
+                const double l_ms = diagnosticMs(t_l0);
+                if (record) {
+                    b_local.add(l_res.mode, l_res.inliers, l_stats.query_features,
+                                l_stats.ref_features_checked, l_stats.chunks_checked,
+                                l_stats.local_refs_checked,
+                                l_ms, l_stats.features_ms, l_stats.matching_ms, l_stats.validation_ms);
+                }
+
+                luxin::BigMapRegistrationHint hint_drift;
+                if (buildHint(g_res, 80.0, 1.1, hint_drift)) {
+                    luxin::BigMapRegistrationStats d_stats;
+                    const auto t_d0 = DiagnosticClock::now();
+                    const auto d_res = pack->registerBigMap(frame_bgr, 200.0 + r, &hint_drift, &d_stats);
+                    const double d_ms = diagnosticMs(t_d0);
+                    if (record) {
+                        b_local_drift.add(d_res.mode, d_res.inliers, d_stats.query_features,
+                                          d_stats.ref_features_checked, d_stats.chunks_checked,
+                                          d_stats.local_refs_checked,
+                                          d_ms, d_stats.features_ms, d_stats.matching_ms, d_stats.validation_ms);
+                    }
+                }
+            }
+        }
+
+        if (validCrop(spec, frame_bgr.cols, frame_bgr.rows)) {
+            const double mm_unit = unit_scale_override > 0.0
+                ? unit_scale_override : 0.75 * frame_bgr.rows / 1440.0;
+            const auto mm_crop = luxin::MinimapCrop::fromBgrFrame(frame_bgr, spec);
+            for (int r = 0; r < total_runs; ++r) {
+                const bool record = (r >= warmup_eff);
+                luxin::MinimapTrackerV2 mm_tracker(pack, mm_unit);
+
+                const auto t_m1 = DiagnosticClock::now();
+                auto s1 = mm_tracker.update(mm_crop, 0.0);
+                const double m1_ms = diagnosticMs(t_m1);
+
+                if (s1.position_mode == "pending") {
+                    const auto t_m2 = DiagnosticClock::now();
+                    auto s2 = mm_tracker.update(mm_crop, 0.5);
+                    const double m2_ms = diagnosticMs(t_m2);
+                    if (record) {
+                        b_mm_global.add(s2.position_mode, s2.has_position ? s2.position.inliers : 0,
+                                        s2.query_features, s2.ref_features_checked,
+                                        s2.chunks_checked, s2.layers_checked,
+                                        m2_ms, s2.features_ms, s2.match_ms, 0.0);
+                    }
+                    if (s2.has_position) {
+                        const auto t_m3 = DiagnosticClock::now();
+                        auto s3 = mm_tracker.update(mm_crop, 1.0);
+                        const double m3_ms = diagnosticMs(t_m3);
+                        if (record) {
+                            b_mm_local.add(s3.position_mode, s3.has_position ? s3.position.inliers : 0,
+                                           s3.query_features, s3.ref_features_checked,
+                                           s3.chunks_checked, s3.layers_checked,
+                                           m3_ms, s3.features_ms, s3.match_ms, 0.0);
+                        }
+                    }
+                } else if (record) {
+                    b_mm_global.add(s1.position_mode, s1.has_position ? s1.position.inliers : 0,
+                                    s1.query_features, s1.ref_features_checked,
+                                    s1.chunks_checked, s1.layers_checked,
+                                    m1_ms, s1.features_ms, s1.match_ms, 0.0);
+                }
+            }
+        }
+
+#ifdef __OPTIMIZE__
+        constexpr int kOpt = 1;
+#else
+        constexpr int kOpt = 0;
+#endif
+#ifdef __clang_major__
+        constexpr int kClang = __clang_major__;
+#else
+        constexpr int kClang = 0;
+#endif
+
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::fixed << std::setprecision(2)
+            << "{"
+            << "\"opt\":" << kOpt
+            << ",\"clang\":" << kClang
+            << ",\"threads\":" << cv::getNumThreads()
+            << ",\"frameWidth\":" << frame_bgr.cols
+            << ",\"frameHeight\":" << frame_bgr.rows
+            << ",\"layers\":" << pack->layerCount()
+            << ",\"chunks\":" << pack->chunkCount()
+            << ",\"bmFeatures\":" << pack->totalBigMapFeatures()
+            << ",\"global\":";
+        b_global.writeJson(out);
+        out << ",\"local\":";
+        b_local.writeJson(out);
+        out << ",\"localDrift\":";
+        b_local_drift.writeJson(out);
+        out << ",\"minimapGlobal\":";
+        b_mm_global.writeJson(out);
+        out << ",\"minimapLocal\":";
+        b_mm_local.writeJson(out);
+        out << "}";
+        return env->NewStringUTF(out.str().c_str());
+    } catch (const std::exception& e) {
+        LOGE("Exception in nativeBenchmarkPackV2: %s", e.what());
+        return env->NewStringUTF("{\"error\":\"pack v2 benchmark failed\"}");
+    } catch (...) {
+        return env->NewStringUTF("{\"error\":\"pack v2 benchmark failed\"}");
     }
 }
 

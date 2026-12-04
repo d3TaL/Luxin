@@ -1,6 +1,7 @@
 #include "luxin/split_tracker.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -1073,16 +1074,19 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
         has_hint_ = false;
     }
 
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<cv::Point2f> query_points;
     cv::Mat query_descriptors;
     // Skip 2x upscaling on 1080p/1440p minimaps (>=256 px), keep 2x for small crops (<=720p).
     const int up = (mm.gray.rows >= 256 && mm.gray.cols >= 256) ? 1 : 2;
     extractQueryFeatures(mm, up, query_points, query_descriptors);
+    const auto t_feat = std::chrono::steady_clock::now();
 
     const double radius = std::max(30.0, 35.0 * std::max(0.0, dt));
     const std::string search = has_hint_ ? "local" : "global";
 
     std::vector<PositionFix> positions;
+    int layers_checked = 0;
     for (const auto& model : models_) {
         if (has_hint_) {
             if (model->space() != hint_.space) {
@@ -1097,6 +1101,7 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
                 continue;
             }
         }
+        ++layers_checked;
         const PositionFix* hint_ptr = has_hint_ ? &hint_ : nullptr;
         Registration reg;
         // FramePixels threshold (4.0 * unit_ = 3.0 mm_px @ 1440p) stays invariant to reference upp.
@@ -1110,12 +1115,17 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
             }
         }
     }
+    const auto t_match = std::chrono::steady_clock::now();
 
     PositionFix best;
     auto [has_best, mode] = choosePosition(positions, gates_, best);
     TrackingStepResult out;
     out.search_mode = search;
     out.candidates = positions;
+    out.features_ms = std::chrono::duration<double, std::milli>(t_feat - t0).count();
+    out.match_ms = std::chrono::duration<double, std::milli>(t_match - t_feat).count();
+    out.query_features = static_cast<int>(query_points.size());
+    out.layers_checked = layers_checked;
 
     if (!has_best) {
         has_pending_ = false;

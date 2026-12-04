@@ -26,7 +26,8 @@ class TrackingLogFilterTest {
         assertTrue(TrackingLogFilter.sanitize(capture(draw),pid)!!.endsWith(draw))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result outcome=discarded absReason=bridge_failed"), pid)!!.endsWith("absReason=bridge_failed"))
         val absTimings = "BigMapMotion stage=abs_result tsNs=815123456789 outcome=initial absReason=continuous mode=found " +
-            "searchMode=local jumpPx=0.000000 conflicts=0 chainEpoch=7 features=120.5 match=3400.2 validate=15.1 keypoints=4321 searchMs=3535.8"
+            "searchMode=local jumpPx=0.000000 conflicts=0 chainEpoch=7 features=120.5 match=3400.2 validate=15.1 keypoints=4321 searchMs=3535.8 " +
+            "localRefs=2 globalRefs=0 refFeatures=1840 chunks=3 houghHyps=5 chunkGatherMs=4.2 verifyMatchMs=38.7 verifyMaskMs=6.1"
         assertTrue(TrackingLogFilter.sanitize(native(absTimings), pid)!!.endsWith(absTimings))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=abs_result searchMode=local_fallback"), pid)!!.contains("searchMode=local_fallback"))
         assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=lost reason=local_failures"), pid)!!.contains("reason=local_failures"))
@@ -38,13 +39,20 @@ class TrackingLogFilterTest {
             "warpedResidual=6.7 fixedResidual=18.5 warpedFrac=0.05 fixedFrac=0.26 " +
             "staticLatchFrames=2 staticReleaseFrames=0 latchReason=static_latch_pending"
         assertTrue(TrackingLogFilter.sanitize(native(control), pid)!!.endsWith(control))
-        assertTrue(TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=4.10.0 threads=1"), pid)!!.contains("threads=1"))
-        val unsafe = TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=/data/private uid=123 x=42 matrix=[1,0]"), pid)!!
-        assertFalse(unsafe.contains("opencv=") || unsafe.contains("uid=") || unsafe.contains("x=") || unsafe.contains("matrix="))
-        val minimapTrack = "BigMap stage=minimap frame=3120x1440 mode=track searchMode=local inliers=31 nativeMs=95.3"
+        val initLine = "BigMapMotion stage=init opencv=4.10.0 threads=1 opt=1 clang=18"
+        assertTrue(TrackingLogFilter.sanitize(native(initLine), pid)!!.endsWith(initLine))
+        val packLoad = "BigMap stage=reset reason=reference_added schemaVersion=2 layers=15 chunks=25 bmFeatures=51058 nativeMs=6.2"
+        assertTrue(TrackingLogFilter.sanitize(native(packLoad), pid)!!.endsWith(packLoad))
+        val unsafe = TrackingLogFilter.sanitize(native("BigMapMotion stage=init opencv=/data/private opt=secret uid=123 x=42 space=twt702 layer=surface matrix=[1,0]"), pid)!!
+        assertFalse(unsafe.contains("opencv=") || unsafe.contains("opt=") || unsafe.contains("uid=") || unsafe.contains("x=") || unsafe.contains("space=") || unsafe.contains("layer=") || unsafe.contains("matrix="))
+        val minimapTrack = "BigMap stage=minimap frame=3120x1440 mode=track searchMode=local inliers=31 nativeMs=95.3 " +
+            "featuresMs=21.4 matchMs=71.2 keypoints=148 refFeatures=612 chunks=2 layers=1"
         assertTrue(TrackingLogFilter.sanitize(native(minimapTrack), pid)!!.endsWith(minimapTrack))
-        val minimapPending = "BigMap stage=minimap frame=3120x1440 mode=pending searchMode=global inliers=0 nativeMs=131.4"
+        val minimapPending = "BigMap stage=minimap frame=3120x1440 mode=pending searchMode=global inliers=0 nativeMs=131.4 " +
+            "featuresMs=24.0 matchMs=105.1 keypoints=160 refFeatures=71576 chunks=25 layers=15"
         assertTrue(TrackingLogFilter.sanitize(native(minimapPending), pid)!!.endsWith(minimapPending))
+        val unsafeMinimap = TrackingLogFilter.sanitize(native("BigMap stage=minimap mode=track refFeatures=secret space=twt702 layer=ug1 path=/data/a.bin"), pid)!!
+        assertFalse(unsafeMinimap.contains("refFeatures=") || unsafeMinimap.contains("space=") || unsafeMinimap.contains("layer=") || unsafeMinimap.contains("path="))
     }
 
     @Test

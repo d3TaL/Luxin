@@ -582,6 +582,14 @@ int main() {
         REQUIRE(g_res.space == "space");
         REQUIRE(std::abs(g_res.matrix.at<double>(0, 0) - 0.45) < 0.01);
         REQUIRE(std::abs(g_res.matrix.at<double>(0, 2) - (180.0 - 450.0)) < 4.0);
+        REQUIRE(g_stats.hough_hyps >= 1);
+        REQUIRE(g_stats.global_refs_checked >= 1);
+        REQUIRE(g_stats.chunks_checked >= 1);
+        REQUIRE(g_stats.ref_features_checked >= 12);
+        REQUIRE(g_stats.chunk_gather_ms >= 0.0);
+        REQUIRE(g_stats.verify_match_ms >= 0.0);
+        REQUIRE(g_stats.verify_mask_ms > 0.0);
+        REQUIRE(g_stats.validation_ms >= g_stats.verify_mask_ms * 0.5);
 
         // 2. Local hint search via spatial chunks (no global fallback)
         BigMapRegistrationHint hint;
@@ -593,6 +601,11 @@ int main() {
         auto l_res = pack->registerBigMap(image, 6.0, &hint, &l_stats);
         REQUIRE(l_res.mode == "found");
         REQUIRE(l_stats.local_attempted && l_stats.local_succeeded && !l_stats.global_fallback);
+        REQUIRE(l_stats.local_refs_checked == 1);
+        REQUIRE(l_stats.chunks_checked >= 1);
+        REQUIRE(l_stats.ref_features_checked >= 12);
+        REQUIRE(l_stats.verify_mask_ms > 0.0);
+        REQUIRE(l_stats.validation_ms > 0.0);
 
         // 3. MinimapTrackerV2 backed by spatial chunk uint8[128] SIFT
         MinimapTrackerV2 mm_tracker(pack, 0.5);
@@ -603,13 +616,17 @@ int main() {
         MinimapCrop mm = MinimapCrop::fromGrayCrop(mm_crop_gray, mm_ring, 90.0, 90.0, 1.0);
         auto s1 = mm_tracker.update(mm, 0.0);
         REQUIRE(!s1.has_position && s1.position_mode == "pending");
+        REQUIRE(s1.query_features > 0 && s1.ref_features_checked >= 6 && s1.chunks_checked == 1 && s1.layers_checked == 1);
+        REQUIRE(s1.features_ms >= 0.0 && s1.match_ms >= 0.0);
         auto s2 = mm_tracker.update(mm, 0.5);
         REQUIRE(s2.has_position && s2.position_mode == "found");
+        REQUIRE(s2.query_features > 0 && s2.ref_features_checked >= 6 && s2.chunks_checked == 1 && s2.layers_checked == 1);
         // ref center (390, 390) -> Kongying (1000 + 390*2, -400 + 390*2) = (1780, 380)
         REQUIRE(std::abs(s2.position.x - 1780.0) < 3.0);
         REQUIRE(std::abs(s2.position.y - 380.0) < 3.0);
         auto s3 = mm_tracker.update(mm, 1.0);
         REQUIRE(s3.has_position && s3.position_mode == "track" && s3.search_mode == "local");
+        REQUIRE(s3.query_features > 0 && s3.ref_features_checked >= 6 && s3.chunks_checked == 1 && s3.layers_checked == 1);
         REQUIRE(s3.overlayReady());
 
         fs::remove_all(tmp_dir);
