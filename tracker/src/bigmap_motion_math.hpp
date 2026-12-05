@@ -22,4 +22,6 @@ struct ControlLatch {
     void observe(MotionControlObservation &observation, bool moving);
 };
 void classifyControl(MotionControlObservation &observation, bool moving);
+bool lkPyramidCacheEnabledForTest();
+void setLkPyramidCacheEnabledForTest(bool enabled);
 } // namespace luxin::motion

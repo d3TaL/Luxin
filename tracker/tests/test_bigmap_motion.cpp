@@ -1012,6 +1012,145 @@ void localHintRefreshAndLoss() {
     auto [reacqR, reacqSt] = waitResult(home);
     check(reacqR.phase == "tracking" && !reacqSt.abs_registration.local_attempted, "global recovery succeeds after LOST");
 }
+
+void lkPyramidCacheBitExact(const Map &map) {
+    struct CacheGuard {
+        bool prev;
+        explicit CacheGuard(bool enabled) : prev(lkPyramidCacheEnabledForTest()) {
+            setLkPyramidCacheEnabledForTest(enabled);
+        }
+        ~CacheGuard() { setLkPyramidCacheEnabledForTest(prev); }
+    };
+
+    struct FrameObs {
+        std::string phase;
+        bool step_ok = false;
+        std::string reason;
+        int corners = 0;
+        int matches = 0;
+        int inliers = 0;
+        double error_px = 0.0;
+        Pose work = Pose::eye();
+        Pose chain = Pose::eye();
+        bool bridge = false;
+        bool lost = false;
+        bool overlay_hidden = false;
+        int clip_right_px = 0;
+        bool has_geom = false;
+        std::array<double, 6> geom_m{};
+    };
+
+    auto capture = [](const BigMapSessionResult &r, const BigMapMotionStats &st) {
+        FrameObs o;
+        o.phase = r.phase;
+        o.step_ok = st.step.ok;
+        o.reason = st.step.reason ? st.step.reason : "";
+        o.corners = st.step.corners;
+        o.matches = st.step.matches;
+        o.inliers = st.step.inliers;
+        o.error_px = st.step.error_px;
+        o.work = st.step.work;
+        o.chain = st.chain;
+        o.bridge = st.bridge;
+        o.lost = st.lost;
+        o.overlay_hidden = st.overlay_hidden;
+        o.clip_right_px = st.clip_right_px;
+        o.has_geom = !r.geometry.matrix.empty() && r.geometry.matrix.rows == 2 && r.geometry.matrix.cols == 3;
+        if (o.has_geom) {
+            for (int i = 0; i < 6; ++i) o.geom_m[i] = r.geometry.matrix.at<double>(i / 3, i % 3);
+        }
+        return o;
+    };
+
+    auto runSeq = [&](bool cache_enabled) {
+        CacheGuard guard(cache_enabled);
+        Stub s;
+        std::vector<FrameObs> log;
+        auto push = [&](const cv::Mat &img, int64_t dt = 33 * ms) {
+            const auto r = s.feed(img, dt);
+            log.push_back(capture(r, s.stats));
+        };
+
+        // 1. Lock and smooth pan/zoom with velocity prediction
+        const cv::Mat f0 = map.frame(Pose::eye());
+        push(f0);
+        s.reply(Pose::eye());
+        push(map.frame(centered(1.03, 10, -5)));
+        push(map.frame(centered(1.06, 20, -10)));
+        push(map.frame(centered(1.09, 30, -15)));
+
+        // 2. Sudden sharp reversal that breaks velocity prediction and triggers retry without prediction
+        push(map.frame(centered(0.97, -32, 22)));
+        push(map.frame(centered(0.95, -45, 30)));
+
+        // 3. Transient blank frames -> LK failure -> bridge recovery against last good frame
+        cv::Mat blank(size, CV_8U, cv::Scalar(0));
+        push(blank);
+        push(blank);
+        push(map.frame(centered(0.96, -38, 25)));
+        check(log.back().step_ok && log.back().bridge, "pyramid test exercised bridge recovery");
+
+        // 4. Snapshot bridge after tracking loss: trigger delayed abs reply across loss
+        s.time += 2200 * ms;
+        const int req_before = s.requests;
+        const auto p_snap = centered(1.02, 5, 5);
+        push(map.frame(p_snap), 33 * ms);
+        check(s.requests > req_before, "pyramid test dispatched absolute request");
+        for (int i = 0; i < 8; ++i) push(blank);
+        check(log.back().lost, "pyramid test reached lost state");
+        s.reply(p_snap);
+        push(map.frame(centered(1.03, 12, 8)));
+        check(log.back().bridge && log.back().has_geom, "pyramid test exercised snapshot bridge");
+
+        // 5. Explicit reset + frame size change (540p -> 360p)
+        s.session.reset();
+        cv::Mat big0, big1;
+        cv::resize(map.frame(Pose::eye()), big0, {1170, 540}, 0, 0, cv::INTER_LINEAR);
+        cv::resize(map.frame(centered(1.04, 14, -8)), big1, {1170, 540}, 0, 0, cv::INTER_LINEAR);
+        push(big0);
+        s.reply(Pose::eye());
+        push(big1);
+        check(log.back().step_ok, "pyramid test tracked after reset at 540p");
+
+        push(map.frame(Pose::eye()));
+        s.reply(Pose::eye());
+        push(map.frame(centered(1.02, 8, -4)));
+        check(log.back().step_ok, "pyramid test tracked after size change to 360p");
+
+        return log;
+    };
+
+    const auto without_cache = runSeq(false);
+    const auto with_cache = runSeq(true);
+    check(without_cache.size() == with_cache.size(), "pyramid cache frame count");
+    for (size_t i = 0; i < without_cache.size(); ++i) {
+        const auto &a = without_cache[i];
+        const auto &b = with_cache[i];
+        check(a.phase == b.phase, "pyramid cache phase frame " + std::to_string(i));
+        check(a.step_ok == b.step_ok, "pyramid cache step_ok frame " + std::to_string(i));
+        check(a.reason == b.reason, "pyramid cache reason frame " + std::to_string(i));
+        check(a.corners == b.corners, "pyramid cache corners frame " + std::to_string(i));
+        check(a.matches == b.matches, "pyramid cache matches frame " + std::to_string(i));
+        check(a.inliers == b.inliers, "pyramid cache inliers frame " + std::to_string(i));
+        check(a.error_px == b.error_px, "pyramid cache error_px frame " + std::to_string(i));
+        check(a.bridge == b.bridge, "pyramid cache bridge frame " + std::to_string(i));
+        check(a.lost == b.lost, "pyramid cache lost frame " + std::to_string(i));
+        check(a.overlay_hidden == b.overlay_hidden, "pyramid cache overlay_hidden frame " + std::to_string(i));
+        check(a.clip_right_px == b.clip_right_px, "pyramid cache clip_right_px frame " + std::to_string(i));
+        check(a.has_geom == b.has_geom, "pyramid cache has_geom frame " + std::to_string(i));
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                check(a.work(r, c) == b.work(r, c), "pyramid cache work bit-exact frame " + std::to_string(i));
+                check(a.chain(r, c) == b.chain(r, c), "pyramid cache chain bit-exact frame " + std::to_string(i));
+            }
+        }
+        if (a.has_geom) {
+            for (int k = 0; k < 6; ++k) {
+                check(a.geom_m[k] == b.geom_m[k], "pyramid cache geom bit-exact frame " + std::to_string(i));
+            }
+        }
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -1061,6 +1200,7 @@ int main(int argc, char **argv) try {
     workerRace(map);
     lateAbsoluteResult(map);
     localHintRefreshAndLoss();
+    lkPyramidCacheBitExact(map);
     std::cout << "all-series max step corner (work px)=" << worst << '\n';
     std::cout << "PASS: " << checks << " checks\n";
     return 0;

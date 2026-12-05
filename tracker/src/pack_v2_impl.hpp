@@ -26,7 +26,129 @@
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP (1UL << 20)
+#endif
+#endif
+#if defined(__clang__)
+#define LUXIN_AARCH64_DOTPROD_ATTR __attribute__((target("dotprod")))
+#else
+#define LUXIN_AARCH64_DOTPROD_ATTR __attribute__((target("+dotprod")))
+#endif
+#endif
+
 namespace luxin {
+
+namespace pack_v2_simd {
+
+int32_t dotI8_64Scalar(const int8_t* a, const int8_t* b) {
+    int32_t acc = 0;
+    for (int i = 0; i < 64; ++i) {
+        acc += static_cast<int32_t>(a[i]) * static_cast<int32_t>(b[i]);
+    }
+    return acc;
+}
+
+int32_t l2SqU8_128Scalar(const uint8_t* a, const uint8_t* b) {
+    int32_t acc = 0;
+    for (int i = 0; i < 128; ++i) {
+        const int32_t d = static_cast<int32_t>(a[i]) - static_cast<int32_t>(b[i]);
+        acc += d * d;
+    }
+    return acc;
+}
+
+#if defined(__aarch64__)
+
+bool hasArmDotProd() {
+#if defined(__linux__) || defined(__ANDROID__)
+    static const bool supported = (::getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
+    return supported;
+#elif defined(__ARM_FEATURE_DOTPROD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+int32_t dotI8_64Neon(const int8_t* a, const int8_t* b) {
+    int32x4_t acc0 = vdupq_n_s32(0);
+    int32x4_t acc1 = vdupq_n_s32(0);
+    for (int i = 0; i < 64; i += 16) {
+        const int8x16_t va = vld1q_s8(a + i);
+        const int8x16_t vb = vld1q_s8(b + i);
+        const int16x8_t p_lo = vmull_s8(vget_low_s8(va), vget_low_s8(vb));
+        const int16x8_t p_hi = vmull_s8(vget_high_s8(va), vget_high_s8(vb));
+        acc0 = vpadalq_s16(acc0, p_lo);
+        acc1 = vpadalq_s16(acc1, p_hi);
+    }
+    return vaddvq_s32(vaddq_s32(acc0, acc1));
+}
+
+LUXIN_AARCH64_DOTPROD_ATTR
+int32_t dotI8_64DotProd(const int8_t* a, const int8_t* b) {
+    int32x4_t acc0 = vdupq_n_s32(0);
+    int32x4_t acc1 = vdupq_n_s32(0);
+    acc0 = vdotq_s32(acc0, vld1q_s8(a + 0), vld1q_s8(b + 0));
+    acc1 = vdotq_s32(acc1, vld1q_s8(a + 16), vld1q_s8(b + 16));
+    acc0 = vdotq_s32(acc0, vld1q_s8(a + 32), vld1q_s8(b + 32));
+    acc1 = vdotq_s32(acc1, vld1q_s8(a + 48), vld1q_s8(b + 48));
+    return vaddvq_s32(vaddq_s32(acc0, acc1));
+}
+
+int32_t l2SqU8_128Neon(const uint8_t* a, const uint8_t* b) {
+    uint32x4_t acc0 = vdupq_n_u32(0);
+    uint32x4_t acc1 = vdupq_n_u32(0);
+    for (int i = 0; i < 128; i += 16) {
+        const uint8x16_t diff = vabdq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
+        const uint8x8_t d_lo = vget_low_u8(diff);
+        const uint8x8_t d_hi = vget_high_u8(diff);
+        acc0 = vpadalq_u16(acc0, vmull_u8(d_lo, d_lo));
+        acc1 = vpadalq_u16(acc1, vmull_u8(d_hi, d_hi));
+    }
+    return static_cast<int32_t>(vaddvq_u32(vaddq_u32(acc0, acc1)));
+}
+
+LUXIN_AARCH64_DOTPROD_ATTR
+int32_t l2SqU8_128DotProd(const uint8_t* a, const uint8_t* b) {
+    uint32x4_t acc0 = vdupq_n_u32(0);
+    uint32x4_t acc1 = vdupq_n_u32(0);
+    for (int i = 0; i < 128; i += 32) {
+        const uint8x16_t d0 = vabdq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
+        const uint8x16_t d1 = vabdq_u8(vld1q_u8(a + i + 16), vld1q_u8(b + i + 16));
+        acc0 = vdotq_u32(acc0, d0, d0);
+        acc1 = vdotq_u32(acc1, d1, d1);
+    }
+    return static_cast<int32_t>(vaddvq_u32(vaddq_u32(acc0, acc1)));
+}
+
+int32_t dotI8_64(const int8_t* a, const int8_t* b) {
+    return hasArmDotProd() ? dotI8_64DotProd(a, b) : dotI8_64Neon(a, b);
+}
+
+int32_t l2SqU8_128(const uint8_t* a, const uint8_t* b) {
+    return hasArmDotProd() ? l2SqU8_128DotProd(a, b) : l2SqU8_128Neon(a, b);
+}
+
+#else
+
+int32_t dotI8_64(const int8_t* a, const int8_t* b) {
+    return dotI8_64Scalar(a, b);
+}
+
+int32_t l2SqU8_128(const uint8_t* a, const uint8_t* b) {
+    return l2SqU8_128Scalar(a, b);
+}
+
+#endif
+
+} // namespace pack_v2_simd
+
 namespace pack_v2_detail {
 
 using PackClock = std::chrono::steady_clock;
@@ -118,29 +240,816 @@ bool isSafeFlatFilename(const std::string& name) {
 }
 
 inline int32_t dotI8_64(const int8_t* a, const int8_t* b) {
-    int32_t acc = 0;
-    for (int i = 0; i < 64; ++i) {
-        acc += static_cast<int32_t>(a[i]) * static_cast<int32_t>(b[i]);
-    }
-    return acc;
+    return pack_v2_simd::dotI8_64(a, b);
 }
 
 inline int32_t norm2I8_64(const int8_t* a) {
-    int32_t acc = 0;
-    for (int i = 0; i < 64; ++i) {
-        const int32_t v = static_cast<int32_t>(a[i]);
-        acc += v * v;
-    }
-    return acc;
+    return pack_v2_simd::dotI8_64(a, a);
 }
 
 inline int32_t l2SqU8_128(const uint8_t* a, const uint8_t* b) {
-    int32_t acc = 0;
-    for (int i = 0; i < 128; ++i) {
-        const int32_t d = static_cast<int32_t>(a[i]) - static_cast<int32_t>(b[i]);
-        acc += d * d;
+    return pack_v2_simd::l2SqU8_128(a, b);
+}
+
+struct MatchItem {
+    int q;
+    int r;
+    int32_t d2;
+};
+
+struct AnnHit {
+    int32_t d2;
+    uint32_t idx;
+};
+
+struct Best2State {
+    int32_t best1 = std::numeric_limits<int32_t>::max();
+    int32_t best2 = std::numeric_limits<int32_t>::max();
+    int best_r = -1;
+};
+
+template <typename DotFn>
+void matchSingleWindowI8_64Impl(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* ref_descs,
+    const int32_t* ref_n2,
+    size_t n_r,
+    std::vector<MatchItem>& good,
+    DotFn&& dot_fn
+) {
+    good.clear();
+    good.reserve(n_q);
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int32_t qn = q_n2[qi];
+        int32_t best1 = std::numeric_limits<int32_t>::max();
+        int32_t best2 = std::numeric_limits<int32_t>::max();
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const int32_t d2 = qn + ref_n2[ri] - 2 * dot_fn(qp, ref_descs[ri]);
+            if (d2 < best1) {
+                best2 = best1;
+                best1 = d2;
+                best_r = static_cast<int>(ri);
+            } else if (d2 < best2) {
+                best2 = d2;
+            }
+        }
+        if (best_r >= 0 && best2 > 0 &&
+            static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
+            good.push_back({static_cast<int>(qi), best_r, best1});
+        }
     }
-    return acc;
+}
+
+#if defined(__aarch64__)
+
+LUXIN_AARCH64_DOTPROD_ATTR
+void matchSingleWindowI8_64DotProd(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* ref_descs,
+    const int32_t* ref_n2,
+    size_t n_r,
+    std::vector<MatchItem>& good
+) {
+    good.clear();
+    good.reserve(n_q);
+    auto updateBest = [](int32_t d2, int ri, int32_t& b1, int32_t& b2, int& br) {
+        if (d2 < b1) {
+            b2 = b1;
+            b1 = d2;
+            br = ri;
+        } else if (d2 < b2) {
+            b2 = d2;
+        }
+    };
+    auto emitIfGood = [&](size_t qi, int32_t b1, int32_t b2, int br) {
+        if (br >= 0 && b2 > 0 && static_cast<int64_t>(b1) * 25 < static_cast<int64_t>(b2) * 16) {
+            good.push_back({static_cast<int>(qi), br, b1});
+        }
+    };
+
+    size_t qi = 0;
+    for (; qi + 4 <= n_q; qi += 4) {
+        const int8_t* qp0 = q_i8 + (qi + 0) * 64;
+        const int8_t* qp1 = q_i8 + (qi + 1) * 64;
+        const int8_t* qp2 = q_i8 + (qi + 2) * 64;
+        const int8_t* qp3 = q_i8 + (qi + 3) * 64;
+        const int8x16_t q0_0 = vld1q_s8(qp0 + 0), q0_1 = vld1q_s8(qp0 + 16), q0_2 = vld1q_s8(qp0 + 32), q0_3 = vld1q_s8(qp0 + 48);
+        const int8x16_t q1_0 = vld1q_s8(qp1 + 0), q1_1 = vld1q_s8(qp1 + 16), q1_2 = vld1q_s8(qp1 + 32), q1_3 = vld1q_s8(qp1 + 48);
+        const int8x16_t q2_0 = vld1q_s8(qp2 + 0), q2_1 = vld1q_s8(qp2 + 16), q2_2 = vld1q_s8(qp2 + 32), q2_3 = vld1q_s8(qp2 + 48);
+        const int8x16_t q3_0 = vld1q_s8(qp3 + 0), q3_1 = vld1q_s8(qp3 + 16), q3_2 = vld1q_s8(qp3 + 32), q3_3 = vld1q_s8(qp3 + 48);
+        const int32_t qn0 = q_n2[qi + 0], qn1 = q_n2[qi + 1], qn2 = q_n2[qi + 2], qn3 = q_n2[qi + 3];
+        int32_t b1_0 = std::numeric_limits<int32_t>::max(), b2_0 = b1_0; int br_0 = -1;
+        int32_t b1_1 = std::numeric_limits<int32_t>::max(), b2_1 = b1_1; int br_1 = -1;
+        int32_t b1_2 = std::numeric_limits<int32_t>::max(), b2_2 = b1_2; int br_2 = -1;
+        int32_t b1_3 = std::numeric_limits<int32_t>::max(), b2_3 = b1_3; int br_3 = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const int8_t* rp = ref_descs[ri];
+            const int8x16_t r0 = vld1q_s8(rp + 0);
+            const int8x16_t r1 = vld1q_s8(rp + 16);
+            const int8x16_t r2 = vld1q_s8(rp + 32);
+            const int8x16_t r3 = vld1q_s8(rp + 48);
+            int32x4_t a0 = vdupq_n_s32(0), a1 = vdupq_n_s32(0), a2 = vdupq_n_s32(0), a3 = vdupq_n_s32(0);
+            a0 = vdotq_s32(a0, q0_0, r0); a1 = vdotq_s32(a1, q1_0, r0); a2 = vdotq_s32(a2, q2_0, r0); a3 = vdotq_s32(a3, q3_0, r0);
+            a0 = vdotq_s32(a0, q0_1, r1); a1 = vdotq_s32(a1, q1_1, r1); a2 = vdotq_s32(a2, q2_1, r1); a3 = vdotq_s32(a3, q3_1, r1);
+            a0 = vdotq_s32(a0, q0_2, r2); a1 = vdotq_s32(a1, q1_2, r2); a2 = vdotq_s32(a2, q2_2, r2); a3 = vdotq_s32(a3, q3_2, r2);
+            a0 = vdotq_s32(a0, q0_3, r3); a1 = vdotq_s32(a1, q1_3, r3); a2 = vdotq_s32(a2, q2_3, r3); a3 = vdotq_s32(a3, q3_3, r3);
+            const int32x4_t dots = vpaddq_s32(vpaddq_s32(a0, a1), vpaddq_s32(a2, a3));
+            const int32_t rn = ref_n2[ri];
+            const int r_idx = static_cast<int>(ri);
+            updateBest(qn0 + rn - 2 * vgetq_lane_s32(dots, 0), r_idx, b1_0, b2_0, br_0);
+            updateBest(qn1 + rn - 2 * vgetq_lane_s32(dots, 1), r_idx, b1_1, b2_1, br_1);
+            updateBest(qn2 + rn - 2 * vgetq_lane_s32(dots, 2), r_idx, b1_2, b2_2, br_2);
+            updateBest(qn3 + rn - 2 * vgetq_lane_s32(dots, 3), r_idx, b1_3, b2_3, br_3);
+        }
+        emitIfGood(qi + 0, b1_0, b2_0, br_0);
+        emitIfGood(qi + 1, b1_1, b2_1, br_1);
+        emitIfGood(qi + 2, b1_2, b2_2, br_2);
+        emitIfGood(qi + 3, b1_3, b2_3, br_3);
+    }
+    for (; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[qi];
+        int32_t best1 = std::numeric_limits<int32_t>::max();
+        int32_t best2 = std::numeric_limits<int32_t>::max();
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const int8_t* rp = ref_descs[ri];
+            int32x4_t acc0 = vdupq_n_s32(0);
+            int32x4_t acc1 = vdupq_n_s32(0);
+            acc0 = vdotq_s32(acc0, qa0, vld1q_s8(rp + 0));
+            acc1 = vdotq_s32(acc1, qa1, vld1q_s8(rp + 16));
+            acc0 = vdotq_s32(acc0, qa2, vld1q_s8(rp + 32));
+            acc1 = vdotq_s32(acc1, qa3, vld1q_s8(rp + 48));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            updateBest(qn + ref_n2[ri] - 2 * dot, static_cast<int>(ri), best1, best2, best_r);
+        }
+        emitIfGood(qi, best1, best2, best_r);
+    }
+}
+
+void matchSingleWindowI8_64Neon(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* ref_descs,
+    const int32_t* ref_n2,
+    size_t n_r,
+    std::vector<MatchItem>& good
+) {
+    good.clear();
+    good.reserve(n_q);
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[qi];
+        int32_t best1 = std::numeric_limits<int32_t>::max();
+        int32_t best2 = std::numeric_limits<int32_t>::max();
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const int8_t* rp = ref_descs[ri];
+            const int8x16_t rb0 = vld1q_s8(rp + 0);
+            const int8x16_t rb1 = vld1q_s8(rp + 16);
+            const int8x16_t rb2 = vld1q_s8(rp + 32);
+            const int8x16_t rb3 = vld1q_s8(rp + 48);
+            int32x4_t acc0 = vpaddlq_s16(vmull_s8(vget_low_s8(qa0), vget_low_s8(rb0)));
+            int32x4_t acc1 = vpaddlq_s16(vmull_s8(vget_high_s8(qa0), vget_high_s8(rb0)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa1), vget_low_s8(rb1)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa1), vget_high_s8(rb1)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa2), vget_low_s8(rb2)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa2), vget_high_s8(rb2)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa3), vget_low_s8(rb3)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa3), vget_high_s8(rb3)));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            const int32_t d2 = qn + ref_n2[ri] - 2 * dot;
+            if (d2 < best1) {
+                best2 = best1;
+                best1 = d2;
+                best_r = static_cast<int>(ri);
+            } else if (d2 < best2) {
+                best2 = d2;
+            }
+        }
+        if (best_r >= 0 && best2 > 0 &&
+            static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
+            good.push_back({static_cast<int>(qi), best_r, best1});
+        }
+    }
+}
+
+LUXIN_AARCH64_DOTPROD_ATTR
+void matchMultiWindowI8_64DotProd(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* union_descs,
+    const int32_t* union_n2,
+    const uint64_t* union_masks,
+    size_t n_u,
+    int num_windows,
+    uint64_t active_mask,
+    std::vector<MatchItem>* good_out
+) {
+    Best2State st0[64], st1[64], st2[64], st3[64];
+    for (int k = 0; k < num_windows; ++k) {
+        if ((active_mask & (1ULL << k)) != 0) good_out[k].reserve(n_q);
+    }
+    auto updateSt = [](Best2State& s, int32_t d2, int ui) {
+        if (d2 < s.best1) {
+            s.best2 = s.best1;
+            s.best1 = d2;
+            s.best_r = ui;
+        } else if (d2 < s.best2) {
+            s.best2 = d2;
+        }
+    };
+    auto emitSt = [&](size_t qi, const Best2State* st) {
+        uint64_t am = active_mask;
+        while (am != 0) {
+            const int k = __builtin_ctzll(am);
+            am &= (am - 1);
+            const auto& s = st[k];
+            if (s.best_r >= 0 && s.best2 > 0 &&
+                static_cast<int64_t>(s.best1) * 25 < static_cast<int64_t>(s.best2) * 16) {
+                good_out[k].push_back({static_cast<int>(qi), s.best_r, s.best1});
+            }
+        }
+    };
+
+    size_t qi = 0;
+    for (; qi + 4 <= n_q; qi += 4) {
+        const int8_t* qp0 = q_i8 + (qi + 0) * 64;
+        const int8_t* qp1 = q_i8 + (qi + 1) * 64;
+        const int8_t* qp2 = q_i8 + (qi + 2) * 64;
+        const int8_t* qp3 = q_i8 + (qi + 3) * 64;
+        const int8x16_t q0_0 = vld1q_s8(qp0 + 0), q0_1 = vld1q_s8(qp0 + 16), q0_2 = vld1q_s8(qp0 + 32), q0_3 = vld1q_s8(qp0 + 48);
+        const int8x16_t q1_0 = vld1q_s8(qp1 + 0), q1_1 = vld1q_s8(qp1 + 16), q1_2 = vld1q_s8(qp1 + 32), q1_3 = vld1q_s8(qp1 + 48);
+        const int8x16_t q2_0 = vld1q_s8(qp2 + 0), q2_1 = vld1q_s8(qp2 + 16), q2_2 = vld1q_s8(qp2 + 32), q2_3 = vld1q_s8(qp2 + 48);
+        const int8x16_t q3_0 = vld1q_s8(qp3 + 0), q3_1 = vld1q_s8(qp3 + 16), q3_2 = vld1q_s8(qp3 + 32), q3_3 = vld1q_s8(qp3 + 48);
+        const int32_t qn0 = q_n2[qi + 0], qn1 = q_n2[qi + 1], qn2 = q_n2[qi + 2], qn3 = q_n2[qi + 3];
+        for (int k = 0; k < num_windows; ++k) {
+            st0[k] = Best2State{};
+            st1[k] = Best2State{};
+            st2[k] = Best2State{};
+            st3[k] = Best2State{};
+        }
+        for (size_t ui = 0; ui < n_u; ++ui) {
+            uint64_t m = union_masks[ui] & active_mask;
+            if (m == 0) continue;
+            const int8_t* rp = union_descs[ui];
+            const int8x16_t r0 = vld1q_s8(rp + 0);
+            const int8x16_t r1 = vld1q_s8(rp + 16);
+            const int8x16_t r2 = vld1q_s8(rp + 32);
+            const int8x16_t r3 = vld1q_s8(rp + 48);
+            int32x4_t a0 = vdupq_n_s32(0), a1 = vdupq_n_s32(0), a2 = vdupq_n_s32(0), a3 = vdupq_n_s32(0);
+            a0 = vdotq_s32(a0, q0_0, r0); a1 = vdotq_s32(a1, q1_0, r0); a2 = vdotq_s32(a2, q2_0, r0); a3 = vdotq_s32(a3, q3_0, r0);
+            a0 = vdotq_s32(a0, q0_1, r1); a1 = vdotq_s32(a1, q1_1, r1); a2 = vdotq_s32(a2, q2_1, r1); a3 = vdotq_s32(a3, q3_1, r1);
+            a0 = vdotq_s32(a0, q0_2, r2); a1 = vdotq_s32(a1, q1_2, r2); a2 = vdotq_s32(a2, q2_2, r2); a3 = vdotq_s32(a3, q3_2, r2);
+            a0 = vdotq_s32(a0, q0_3, r3); a1 = vdotq_s32(a1, q1_3, r3); a2 = vdotq_s32(a2, q2_3, r3); a3 = vdotq_s32(a3, q3_3, r3);
+            const int32x4_t dots = vpaddq_s32(vpaddq_s32(a0, a1), vpaddq_s32(a2, a3));
+            const int32_t rn = union_n2[ui];
+            const int32_t d0 = qn0 + rn - 2 * vgetq_lane_s32(dots, 0);
+            const int32_t d1 = qn1 + rn - 2 * vgetq_lane_s32(dots, 1);
+            const int32_t d2 = qn2 + rn - 2 * vgetq_lane_s32(dots, 2);
+            const int32_t d3 = qn3 + rn - 2 * vgetq_lane_s32(dots, 3);
+            const int u_idx = static_cast<int>(ui);
+            while (m != 0) {
+                const int k = __builtin_ctzll(m);
+                m &= (m - 1);
+                updateSt(st0[k], d0, u_idx);
+                updateSt(st1[k], d1, u_idx);
+                updateSt(st2[k], d2, u_idx);
+                updateSt(st3[k], d3, u_idx);
+            }
+        }
+        emitSt(qi + 0, st0);
+        emitSt(qi + 1, st1);
+        emitSt(qi + 2, st2);
+        emitSt(qi + 3, st3);
+    }
+    for (; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[qi];
+        for (int k = 0; k < num_windows; ++k) st0[k] = Best2State{};
+        for (size_t ui = 0; ui < n_u; ++ui) {
+            uint64_t m = union_masks[ui] & active_mask;
+            if (m == 0) continue;
+            const int8_t* rp = union_descs[ui];
+            int32x4_t acc0 = vdupq_n_s32(0);
+            int32x4_t acc1 = vdupq_n_s32(0);
+            acc0 = vdotq_s32(acc0, qa0, vld1q_s8(rp + 0));
+            acc1 = vdotq_s32(acc1, qa1, vld1q_s8(rp + 16));
+            acc0 = vdotq_s32(acc0, qa2, vld1q_s8(rp + 32));
+            acc1 = vdotq_s32(acc1, qa3, vld1q_s8(rp + 48));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            const int32_t d2 = qn + union_n2[ui] - 2 * dot;
+            const int u_idx = static_cast<int>(ui);
+            while (m != 0) {
+                const int k = __builtin_ctzll(m);
+                m &= (m - 1);
+                updateSt(st0[k], d2, u_idx);
+            }
+        }
+        emitSt(qi, st0);
+    }
+}
+
+void matchMultiWindowI8_64Neon(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* union_descs,
+    const int32_t* union_n2,
+    const uint64_t* union_masks,
+    size_t n_u,
+    int num_windows,
+    uint64_t active_mask,
+    std::vector<MatchItem>* good_out
+) {
+    Best2State st[64];
+    for (int k = 0; k < num_windows; ++k) {
+        if ((active_mask & (1ULL << k)) != 0) good_out[k].reserve(n_q);
+    }
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[qi];
+        for (int k = 0; k < num_windows; ++k) st[k] = Best2State{};
+        for (size_t ui = 0; ui < n_u; ++ui) {
+            uint64_t m = union_masks[ui] & active_mask;
+            if (m == 0) continue;
+            const int8_t* rp = union_descs[ui];
+            const int8x16_t rb0 = vld1q_s8(rp + 0);
+            const int8x16_t rb1 = vld1q_s8(rp + 16);
+            const int8x16_t rb2 = vld1q_s8(rp + 32);
+            const int8x16_t rb3 = vld1q_s8(rp + 48);
+            int32x4_t acc0 = vpaddlq_s16(vmull_s8(vget_low_s8(qa0), vget_low_s8(rb0)));
+            int32x4_t acc1 = vpaddlq_s16(vmull_s8(vget_high_s8(qa0), vget_high_s8(rb0)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa1), vget_low_s8(rb1)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa1), vget_high_s8(rb1)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa2), vget_low_s8(rb2)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa2), vget_high_s8(rb2)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa3), vget_low_s8(rb3)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa3), vget_high_s8(rb3)));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            const int32_t d2 = qn + union_n2[ui] - 2 * dot;
+            while (m != 0) {
+                const int k = __builtin_ctzll(m);
+                m &= (m - 1);
+                auto& s = st[k];
+                if (d2 < s.best1) {
+                    s.best2 = s.best1;
+                    s.best1 = d2;
+                    s.best_r = static_cast<int>(ui);
+                } else if (d2 < s.best2) {
+                    s.best2 = d2;
+                }
+            }
+        }
+        uint64_t am = active_mask;
+        while (am != 0) {
+            const int k = __builtin_ctzll(am);
+            am &= (am - 1);
+            const auto& s = st[k];
+            if (s.best_r >= 0 && s.best2 > 0 &&
+                static_cast<int64_t>(s.best1) * 25 < static_cast<int64_t>(s.best2) * 16) {
+                good_out[k].push_back({static_cast<int>(qi), s.best_r, s.best1});
+            }
+        }
+    }
+}
+
+LUXIN_AARCH64_DOTPROD_ATTR
+void probeIvfListDotProd(
+    const std::vector<int>& qs,
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    const int8_t* ivf_desc,
+    const int32_t* ivf_n2,
+    uint32_t s,
+    uint32_t len,
+    int topk_eff,
+    std::vector<std::vector<AnnHit>>& q_hits
+) {
+    for (int qi : qs) {
+        const int8_t* qp = q_i8 + static_cast<size_t>(qi) * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[static_cast<size_t>(qi)];
+        auto& hits = q_hits[qi];
+        for (uint32_t j = 0; j < len; ++j) {
+            const uint32_t idx = s + j;
+            const int8_t* rp = ivf_desc + static_cast<size_t>(idx) * 64;
+            int32x4_t acc0 = vdupq_n_s32(0);
+            int32x4_t acc1 = vdupq_n_s32(0);
+            acc0 = vdotq_s32(acc0, qa0, vld1q_s8(rp + 0));
+            acc1 = vdotq_s32(acc1, qa1, vld1q_s8(rp + 16));
+            acc0 = vdotq_s32(acc0, qa2, vld1q_s8(rp + 32));
+            acc1 = vdotq_s32(acc1, qa3, vld1q_s8(rp + 48));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            const int32_t d2 = qn + ivf_n2[idx] - 2 * dot;
+            if (static_cast<int>(hits.size()) < topk_eff) {
+                hits.push_back({d2, idx});
+                if (static_cast<int>(hits.size()) == topk_eff) {
+                    std::make_heap(hits.begin(), hits.end(),
+                                   [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                }
+            } else if (d2 < hits.front().d2) {
+                std::pop_heap(hits.begin(), hits.end(),
+                              [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                hits.back() = {d2, idx};
+                std::push_heap(hits.begin(), hits.end(),
+                               [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+            }
+        }
+    }
+}
+
+void probeIvfListNeon(
+    const std::vector<int>& qs,
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    const int8_t* ivf_desc,
+    const int32_t* ivf_n2,
+    uint32_t s,
+    uint32_t len,
+    int topk_eff,
+    std::vector<std::vector<AnnHit>>& q_hits
+) {
+    for (int qi : qs) {
+        const int8_t* qp = q_i8 + static_cast<size_t>(qi) * 64;
+        const int8x16_t qa0 = vld1q_s8(qp + 0);
+        const int8x16_t qa1 = vld1q_s8(qp + 16);
+        const int8x16_t qa2 = vld1q_s8(qp + 32);
+        const int8x16_t qa3 = vld1q_s8(qp + 48);
+        const int32_t qn = q_n2[static_cast<size_t>(qi)];
+        auto& hits = q_hits[qi];
+        for (uint32_t j = 0; j < len; ++j) {
+            const uint32_t idx = s + j;
+            const int8_t* rp = ivf_desc + static_cast<size_t>(idx) * 64;
+            const int8x16_t rb0 = vld1q_s8(rp + 0);
+            const int8x16_t rb1 = vld1q_s8(rp + 16);
+            const int8x16_t rb2 = vld1q_s8(rp + 32);
+            const int8x16_t rb3 = vld1q_s8(rp + 48);
+            int32x4_t acc0 = vpaddlq_s16(vmull_s8(vget_low_s8(qa0), vget_low_s8(rb0)));
+            int32x4_t acc1 = vpaddlq_s16(vmull_s8(vget_high_s8(qa0), vget_high_s8(rb0)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa1), vget_low_s8(rb1)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa1), vget_high_s8(rb1)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa2), vget_low_s8(rb2)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa2), vget_high_s8(rb2)));
+            acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(qa3), vget_low_s8(rb3)));
+            acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(qa3), vget_high_s8(rb3)));
+            const int32_t dot = vaddvq_s32(vaddq_s32(acc0, acc1));
+            const int32_t d2 = qn + ivf_n2[idx] - 2 * dot;
+            if (static_cast<int>(hits.size()) < topk_eff) {
+                hits.push_back({d2, idx});
+                if (static_cast<int>(hits.size()) == topk_eff) {
+                    std::make_heap(hits.begin(), hits.end(),
+                                   [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                }
+            } else if (d2 < hits.front().d2) {
+                std::pop_heap(hits.begin(), hits.end(),
+                              [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                hits.back() = {d2, idx};
+                std::push_heap(hits.begin(), hits.end(),
+                               [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+            }
+        }
+    }
+}
+
+LUXIN_AARCH64_DOTPROD_ATTR
+void matchMinimapLayerU8_128DotProd(
+    const uint8_t* q_u8,
+    size_t n_q,
+    const std::vector<std::pair<cv::Point2f, const uint8_t*>>& rfeats,
+    std::vector<MatchItem>& good
+) {
+    good.clear();
+    good.reserve(n_q);
+    const size_t n_r = rfeats.size();
+    auto updateBest = [](int32_t d2, int ri, int32_t& b1, int32_t& b2, int& br) {
+        if (d2 < b1) {
+            b2 = b1;
+            b1 = d2;
+            br = ri;
+        } else if (d2 < b2) {
+            b2 = d2;
+        }
+    };
+    auto emitIfGood = [&](size_t qi, int32_t b1, int32_t b2, int br) {
+        if (br >= 0 && b2 > 0 && static_cast<int64_t>(b1) * 25 < static_cast<int64_t>(b2) * 16) {
+            good.push_back({static_cast<int>(qi), br, b1});
+        }
+    };
+
+    size_t qi = 0;
+    for (; qi + 2 <= n_q; qi += 2) {
+        const uint8_t* qa = q_u8 + (qi + 0) * 128;
+        const uint8_t* qb = q_u8 + (qi + 1) * 128;
+        const uint8x16_t qa0 = vld1q_u8(qa + 0), qa1 = vld1q_u8(qa + 16), qa2 = vld1q_u8(qa + 32), qa3 = vld1q_u8(qa + 48);
+        const uint8x16_t qa4 = vld1q_u8(qa + 64), qa5 = vld1q_u8(qa + 80), qa6 = vld1q_u8(qa + 96), qa7 = vld1q_u8(qa + 112);
+        const uint8x16_t qb0 = vld1q_u8(qb + 0), qb1 = vld1q_u8(qb + 16), qb2 = vld1q_u8(qb + 32), qb3 = vld1q_u8(qb + 48);
+        const uint8x16_t qb4 = vld1q_u8(qb + 64), qb5 = vld1q_u8(qb + 80), qb6 = vld1q_u8(qb + 96), qb7 = vld1q_u8(qb + 112);
+        int32_t b1a = std::numeric_limits<int32_t>::max(), b2a = b1a; int bra = -1;
+        int32_t b1b = std::numeric_limits<int32_t>::max(), b2b = b1b; int brb = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const uint8_t* rp = rfeats[ri].second;
+            uint32x4_t accA = vdupq_n_u32(0), accB = vdupq_n_u32(0);
+#define LUXIN_MM_STEP16(VA, VB, OFF)                                     \
+    do {                                                                 \
+        const uint8x16_t rv_ = vld1q_u8(rp + (OFF));                     \
+        const uint8x16_t da_ = vabdq_u8((VA), rv_);                      \
+        const uint8x16_t db_ = vabdq_u8((VB), rv_);                      \
+        accA = vdotq_u32(accA, da_, da_);                                \
+        accB = vdotq_u32(accB, db_, db_);                                \
+    } while (0)
+            LUXIN_MM_STEP16(qa0, qb0, 0);
+            LUXIN_MM_STEP16(qa1, qb1, 16);
+            LUXIN_MM_STEP16(qa2, qb2, 32);
+            LUXIN_MM_STEP16(qa3, qb3, 48);
+            LUXIN_MM_STEP16(qa4, qb4, 64);
+            LUXIN_MM_STEP16(qa5, qb5, 80);
+            LUXIN_MM_STEP16(qa6, qb6, 96);
+            LUXIN_MM_STEP16(qa7, qb7, 112);
+#undef LUXIN_MM_STEP16
+            const uint32x4_t p = vpaddq_u32(accA, accB);
+            const uint32x4_t s = vpaddq_u32(p, p);
+            const int r_idx = static_cast<int>(ri);
+            updateBest(static_cast<int32_t>(vgetq_lane_u32(s, 0)), r_idx, b1a, b2a, bra);
+            updateBest(static_cast<int32_t>(vgetq_lane_u32(s, 1)), r_idx, b1b, b2b, brb);
+        }
+        emitIfGood(qi + 0, b1a, b2a, bra);
+        emitIfGood(qi + 1, b1b, b2b, brb);
+    }
+    for (; qi < n_q; ++qi) {
+        const uint8_t* qp = q_u8 + qi * 128;
+        const uint8x16_t q0 = vld1q_u8(qp + 0), q1 = vld1q_u8(qp + 16), q2 = vld1q_u8(qp + 32), q3 = vld1q_u8(qp + 48);
+        const uint8x16_t q4 = vld1q_u8(qp + 64), q5 = vld1q_u8(qp + 80), q6 = vld1q_u8(qp + 96), q7 = vld1q_u8(qp + 112);
+        int32_t best1 = std::numeric_limits<int32_t>::max(), best2 = best1;
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const uint8_t* rp = rfeats[ri].second;
+            uint32x4_t acc0 = vdupq_n_u32(0), acc1 = vdupq_n_u32(0);
+            const uint8x16_t d0 = vabdq_u8(q0, vld1q_u8(rp + 0));
+            const uint8x16_t d1 = vabdq_u8(q1, vld1q_u8(rp + 16));
+            acc0 = vdotq_u32(acc0, d0, d0); acc1 = vdotq_u32(acc1, d1, d1);
+            const uint8x16_t d2v = vabdq_u8(q2, vld1q_u8(rp + 32));
+            const uint8x16_t d3 = vabdq_u8(q3, vld1q_u8(rp + 48));
+            acc0 = vdotq_u32(acc0, d2v, d2v); acc1 = vdotq_u32(acc1, d3, d3);
+            const uint8x16_t d4 = vabdq_u8(q4, vld1q_u8(rp + 64));
+            const uint8x16_t d5 = vabdq_u8(q5, vld1q_u8(rp + 80));
+            acc0 = vdotq_u32(acc0, d4, d4); acc1 = vdotq_u32(acc1, d5, d5);
+            const uint8x16_t d6 = vabdq_u8(q6, vld1q_u8(rp + 96));
+            const uint8x16_t d7 = vabdq_u8(q7, vld1q_u8(rp + 112));
+            acc0 = vdotq_u32(acc0, d6, d6); acc1 = vdotq_u32(acc1, d7, d7);
+            updateBest(static_cast<int32_t>(vaddvq_u32(vaddq_u32(acc0, acc1))), static_cast<int>(ri), best1, best2, best_r);
+        }
+        emitIfGood(qi, best1, best2, best_r);
+    }
+}
+
+void matchMinimapLayerU8_128Neon(
+    const uint8_t* q_u8,
+    size_t n_q,
+    const std::vector<std::pair<cv::Point2f, const uint8_t*>>& rfeats,
+    std::vector<MatchItem>& good
+) {
+    good.clear();
+    good.reserve(n_q);
+    const size_t n_r = rfeats.size();
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const uint8_t* qp = q_u8 + qi * 128;
+        const uint8x16_t q0 = vld1q_u8(qp + 0);
+        const uint8x16_t q1 = vld1q_u8(qp + 16);
+        const uint8x16_t q2 = vld1q_u8(qp + 32);
+        const uint8x16_t q3 = vld1q_u8(qp + 48);
+        const uint8x16_t q4 = vld1q_u8(qp + 64);
+        const uint8x16_t q5 = vld1q_u8(qp + 80);
+        const uint8x16_t q6 = vld1q_u8(qp + 96);
+        const uint8x16_t q7 = vld1q_u8(qp + 112);
+        int32_t best1 = std::numeric_limits<int32_t>::max();
+        int32_t best2 = std::numeric_limits<int32_t>::max();
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const uint8_t* rp = rfeats[ri].second;
+            uint32x4_t acc0 = vdupq_n_u32(0);
+            uint32x4_t acc1 = vdupq_n_u32(0);
+            auto accum = [&](uint8x16_t qv, const uint8_t* rptr) {
+                const uint8x16_t diff = vabdq_u8(qv, vld1q_u8(rptr));
+                const uint8x8_t lo = vget_low_u8(diff);
+                const uint8x8_t hi = vget_high_u8(diff);
+                acc0 = vpadalq_u16(acc0, vmull_u8(lo, lo));
+                acc1 = vpadalq_u16(acc1, vmull_u8(hi, hi));
+            };
+            accum(q0, rp + 0);
+            accum(q1, rp + 16);
+            accum(q2, rp + 32);
+            accum(q3, rp + 48);
+            accum(q4, rp + 64);
+            accum(q5, rp + 80);
+            accum(q6, rp + 96);
+            accum(q7, rp + 112);
+            const int32_t d2 = static_cast<int32_t>(vaddvq_u32(vaddq_u32(acc0, acc1)));
+            if (d2 < best1) {
+                best2 = best1;
+                best1 = d2;
+                best_r = static_cast<int>(ri);
+            } else if (d2 < best2) {
+                best2 = d2;
+            }
+        }
+        if (best_r >= 0 && best2 > 0 &&
+            static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
+            good.push_back({static_cast<int>(qi), best_r, best1});
+        }
+    }
+}
+
+#endif // __aarch64__
+
+void matchSingleWindowI8_64(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* ref_descs,
+    const int32_t* ref_n2,
+    size_t n_r,
+    std::vector<MatchItem>& good
+) {
+#if defined(__aarch64__)
+    if (pack_v2_simd::hasArmDotProd()) {
+        matchSingleWindowI8_64DotProd(q_i8, q_n2, n_q, ref_descs, ref_n2, n_r, good);
+    } else {
+        matchSingleWindowI8_64Neon(q_i8, q_n2, n_q, ref_descs, ref_n2, n_r, good);
+    }
+#else
+    matchSingleWindowI8_64Impl(q_i8, q_n2, n_q, ref_descs, ref_n2, n_r, good, pack_v2_simd::dotI8_64Scalar);
+#endif
+}
+
+void matchMultiWindowI8_64(
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    size_t n_q,
+    const int8_t* const* union_descs,
+    const int32_t* union_n2,
+    const uint64_t* union_masks,
+    size_t n_u,
+    int num_windows,
+    uint64_t active_mask,
+    std::vector<MatchItem>* good_out
+) {
+#if defined(__aarch64__)
+    if (pack_v2_simd::hasArmDotProd()) {
+        matchMultiWindowI8_64DotProd(
+            q_i8, q_n2, n_q, union_descs, union_n2, union_masks, n_u, num_windows, active_mask, good_out);
+    } else {
+        matchMultiWindowI8_64Neon(
+            q_i8, q_n2, n_q, union_descs, union_n2, union_masks, n_u, num_windows, active_mask, good_out);
+    }
+#else
+    Best2State st[64];
+    for (int k = 0; k < num_windows; ++k) {
+        if ((active_mask & (1ULL << k)) != 0) good_out[k].reserve(n_q);
+    }
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const int8_t* qp = q_i8 + qi * 64;
+        const int32_t qn = q_n2[qi];
+        for (int k = 0; k < num_windows; ++k) st[k] = Best2State{};
+        for (size_t ui = 0; ui < n_u; ++ui) {
+            uint64_t m = union_masks[ui] & active_mask;
+            if (m == 0) continue;
+            const int32_t d2 = qn + union_n2[ui] - 2 * pack_v2_simd::dotI8_64Scalar(qp, union_descs[ui]);
+            while (m != 0) {
+                const int k = __builtin_ctzll(m);
+                m &= (m - 1);
+                auto& s = st[k];
+                if (d2 < s.best1) {
+                    s.best2 = s.best1;
+                    s.best1 = d2;
+                    s.best_r = static_cast<int>(ui);
+                } else if (d2 < s.best2) {
+                    s.best2 = d2;
+                }
+            }
+        }
+        uint64_t am = active_mask;
+        while (am != 0) {
+            const int k = __builtin_ctzll(am);
+            am &= (am - 1);
+            const auto& s = st[k];
+            if (s.best_r >= 0 && s.best2 > 0 &&
+                static_cast<int64_t>(s.best1) * 25 < static_cast<int64_t>(s.best2) * 16) {
+                good_out[k].push_back({static_cast<int>(qi), s.best_r, s.best1});
+            }
+        }
+    }
+#endif
+}
+
+void probeIvfList(
+    const std::vector<int>& qs,
+    const int8_t* q_i8,
+    const int32_t* q_n2,
+    const int8_t* ivf_desc,
+    const int32_t* ivf_n2,
+    uint32_t s,
+    uint32_t len,
+    int topk_eff,
+    std::vector<std::vector<AnnHit>>& q_hits
+) {
+#if defined(__aarch64__)
+    if (pack_v2_simd::hasArmDotProd()) {
+        probeIvfListDotProd(qs, q_i8, q_n2, ivf_desc, ivf_n2, s, len, topk_eff, q_hits);
+    } else {
+        probeIvfListNeon(qs, q_i8, q_n2, ivf_desc, ivf_n2, s, len, topk_eff, q_hits);
+    }
+#else
+    for (int qi : qs) {
+        const int8_t* qp = q_i8 + static_cast<size_t>(qi) * 64;
+        const int32_t qn = q_n2[static_cast<size_t>(qi)];
+        auto& hits = q_hits[qi];
+        for (uint32_t j = 0; j < len; ++j) {
+            const uint32_t idx = s + j;
+            const int8_t* rp = ivf_desc + static_cast<size_t>(idx) * 64;
+            const int32_t d2 = qn + ivf_n2[idx] - 2 * pack_v2_simd::dotI8_64Scalar(qp, rp);
+            if (static_cast<int>(hits.size()) < topk_eff) {
+                hits.push_back({d2, idx});
+                if (static_cast<int>(hits.size()) == topk_eff) {
+                    std::make_heap(hits.begin(), hits.end(),
+                                   [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                }
+            } else if (d2 < hits.front().d2) {
+                std::pop_heap(hits.begin(), hits.end(),
+                              [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+                hits.back() = {d2, idx};
+                std::push_heap(hits.begin(), hits.end(),
+                               [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+            }
+        }
+    }
+#endif
+}
+
+void matchMinimapLayerU8_128(
+    const uint8_t* q_u8,
+    size_t n_q,
+    const std::vector<std::pair<cv::Point2f, const uint8_t*>>& rfeats,
+    std::vector<MatchItem>& good
+) {
+#if defined(__aarch64__)
+    if (pack_v2_simd::hasArmDotProd()) {
+        matchMinimapLayerU8_128DotProd(q_u8, n_q, rfeats, good);
+    } else {
+        matchMinimapLayerU8_128Neon(q_u8, n_q, rfeats, good);
+    }
+#else
+    good.clear();
+    good.reserve(n_q);
+    const size_t n_r = rfeats.size();
+    for (size_t qi = 0; qi < n_q; ++qi) {
+        const uint8_t* qp = q_u8 + qi * 128;
+        int32_t best1 = std::numeric_limits<int32_t>::max();
+        int32_t best2 = std::numeric_limits<int32_t>::max();
+        int best_r = -1;
+        for (size_t ri = 0; ri < n_r; ++ri) {
+            const int32_t d2 = pack_v2_simd::l2SqU8_128Scalar(qp, rfeats[ri].second);
+            if (d2 < best1) {
+                best2 = best1;
+                best1 = d2;
+                best_r = static_cast<int>(ri);
+            } else if (d2 < best2) {
+                best2 = d2;
+            }
+        }
+        if (best_r >= 0 && best2 > 0 &&
+            static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
+            good.push_back({static_cast<int>(qi), best_r, best1});
+        }
+    }
+#endif
 }
 
 double medianDouble(std::vector<double> vals) {
@@ -159,6 +1068,7 @@ struct MappedChunk {
     const float* bm_pts = nullptr;     // [num_bm * 2]
     const uint16_t* bm_layers = nullptr;
     const int8_t* bm_desc = nullptr;   // [num_bm * 64]
+    std::vector<int32_t> bm_n2;        // precomputed norm2I8_64 [num_bm]
     const float* mm_pts = nullptr;     // [num_mm * 2]
     const uint16_t* mm_layers = nullptr;
     const uint8_t* mm_desc = nullptr;  // [num_mm * 128]
@@ -351,6 +1261,22 @@ struct PackV2::Impl {
     const float* ivf_pts_size = nullptr; // [num_bm * 3]
     const uint16_t* ivf_layers = nullptr;
     const int8_t* ivf_desc = nullptr;    // [num_bm * 64]
+    std::vector<int32_t> ivf_n2;         // precomputed norm2I8_64 [num_bm]
+
+    // Thread-safe cache for bigMapGeometryMask(frame.size())
+    mutable std::mutex ui_mask_mutex;
+    mutable cv::Size cached_ui_mask_size;
+    mutable cv::Mat cached_ui_mask;
+
+    cv::Mat getUiMask(const cv::Size& frame_size) const {
+        std::lock_guard<std::mutex> lock(ui_mask_mutex);
+        if (cached_ui_mask_size == frame_size && !cached_ui_mask.empty()) {
+            return cached_ui_mask;
+        }
+        cached_ui_mask = bigMapGeometryMask(frame_size);
+        cached_ui_mask_size = frame_size;
+        return cached_ui_mask;
+    }
 
     // Lazy LRU cache of mmap'd spatial chunks
     static constexpr size_t kMaxOpenChunks = 32;
@@ -394,6 +1320,10 @@ struct PackV2::Impl {
         mc->bm_pts = reinterpret_cast<const float*>(base + h.bm_pts_off);
         mc->bm_layers = reinterpret_cast<const uint16_t*>(base + h.bm_layers_off);
         mc->bm_desc = reinterpret_cast<const int8_t*>(base + h.bm_desc_off);
+        mc->bm_n2.resize(static_cast<size_t>(bm_n));
+        for (uint64_t i = 0; i < bm_n; ++i) {
+            mc->bm_n2[static_cast<size_t>(i)] = norm2I8_64(mc->bm_desc + static_cast<size_t>(i) * 64);
+        }
         mc->mm_pts = reinterpret_cast<const float*>(base + h.mm_pts_off);
         mc->mm_layers = reinterpret_cast<const uint16_t*>(base + h.mm_layers_off);
         mc->mm_desc = base + h.mm_desc_off;
@@ -457,30 +1387,24 @@ struct PackV2::Impl {
         }
     }
 
-    // Match query int8[64] against a filtered subset of spatial chunk BigMap features on a single layer,
-    // verify with 3-DoF FramePixels RANSAC + bigMapGeometryQualityAccepted using the layer thumbnail.
-    bool verifyLayerFromChunks(
+    // Verify pre-matched query->ref pairs on a single layer via 3-DoF FramePixels RANSAC + thumbnail mask.
+    bool verifyLayerMatches(
         uint16_t lid,
         const std::vector<cv::Point2f>& q_pts,
-        const std::vector<int8_t>& q_i8,
-        const std::vector<int32_t>& q_n2,
+        const std::vector<cv::Point2f>& ref_pts,
+        std::vector<MatchItem>& good,
         const cv::Size& frame_size,
         const cv::Mat& ui_mask,
         double timestamp_seconds,
         double unit_scale,
-        double win_min_x,
-        double win_min_y,
-        double win_max_x,
-        double win_max_y,
         double min_scale_ratio,
         double max_scale_ratio,
         BigMapGeometry& out_geom,
         double& out_score,
         BigMapRegistrationStats* stats = nullptr
     ) const {
-        if (lid >= layers.size()) return false;
+        if (lid >= layers.size() || good.size() < 12) return false;
         const auto& lm = layers[lid];
-        if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0) return false;
 
         struct ScopeTimer {
             double* target = nullptr;
@@ -494,76 +1418,7 @@ struct PackV2::Impl {
             ~ScopeTimer() { finish(); }
         };
 
-        // Collect matching chunk features in world AABB for layer `lid`
-        const auto t_gather0 = PackClock::now();
-        std::vector<cv::Point2f> ref_pts;
-        std::vector<const int8_t*> ref_descs;
-        std::vector<int32_t> ref_n2;
-        std::vector<std::shared_ptr<const MappedChunk>> pinned_chunks;
-
-        const double ref_min_x = (win_min_x - lm.info.origin_x) / lm.info.units_per_px;
-        const double ref_max_x = (win_max_x - lm.info.origin_x) / lm.info.units_per_px;
-        const double ref_min_y = (win_min_y - lm.info.origin_y) / lm.info.units_per_px;
-        const double ref_max_y = (win_max_y - lm.info.origin_y) / lm.info.units_per_px;
-
-        for (const auto& cm : chunks) {
-            if (cm.num_bm_features == 0 || cm.space != lm.info.space) continue;
-            if (cm.max_x < win_min_x || cm.min_x > win_max_x ||
-                cm.max_y < win_min_y || cm.min_y > win_max_y) {
-                continue;
-            }
-            if (stats) ++stats->chunks_checked;
-            auto mc = getChunk(cm.chunk_id);
-            if (!mc) continue;
-            pinned_chunks.push_back(mc);
-            const uint32_t n = mc->header.num_bm_features;
-            for (uint32_t i = 0; i < n; ++i) {
-                if (mc->bm_layers[i] != lid) continue;
-                const float rx = mc->bm_pts[i * 2];
-                const float ry = mc->bm_pts[i * 2 + 1];
-                if (rx < ref_min_x || rx > ref_max_x || ry < ref_min_y || ry > ref_max_y) continue;
-                const int8_t* dp = mc->bm_desc + static_cast<size_t>(i) * 64;
-                ref_pts.emplace_back(rx, ry);
-                ref_descs.push_back(dp);
-                ref_n2.push_back(norm2I8_64(dp));
-            }
-        }
-        if (stats) {
-            stats->ref_features_checked += static_cast<int>(ref_pts.size());
-            stats->chunk_gather_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_gather0).count();
-        }
-        if (ref_pts.size() < 12) return false;
-
         ScopeTimer match_timer{stats ? &stats->verify_match_ms : nullptr, PackClock::now()};
-
-        // Exact int8[64] k=2 matching + ratio 0.8 (d1^2 * 25 < d2^2 * 16)
-        struct MatchItem { int q; int r; int32_t d2; };
-        std::vector<MatchItem> good;
-        good.reserve(q_pts.size());
-        const size_t n_q = q_pts.size();
-        const size_t n_r = ref_pts.size();
-        for (size_t qi = 0; qi < n_q; ++qi) {
-            const int8_t* qp = q_i8.data() + qi * 64;
-            const int32_t qn = q_n2[qi];
-            int32_t best1 = std::numeric_limits<int32_t>::max();
-            int32_t best2 = std::numeric_limits<int32_t>::max();
-            int best_r = -1;
-            for (size_t ri = 0; ri < n_r; ++ri) {
-                const int32_t d2 = qn + ref_n2[ri] - 2 * dotI8_64(qp, ref_descs[ri]);
-                if (d2 < best1) {
-                    best2 = best1;
-                    best1 = d2;
-                    best_r = static_cast<int>(ri);
-                } else if (d2 < best2) {
-                    best2 = d2;
-                }
-            }
-            if (best_r >= 0 && best2 > 0 &&
-                static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
-                good.push_back({static_cast<int>(qi), best_r, best1});
-            }
-        }
-        if (good.size() < 12) return false;
 
         std::sort(good.begin(), good.end(), [](const MatchItem& a, const MatchItem& b) {
             return a.d2 < b.d2;
@@ -686,6 +1541,85 @@ struct PackV2::Impl {
         out_score = out_geom.inliers * std::sqrt(support) / (1.0 + err_px);
         return true;
     }
+
+    // Match query int8[64] against a filtered subset of spatial chunk BigMap features on a single layer,
+    // verify with 3-DoF FramePixels RANSAC + bigMapGeometryQualityAccepted using the layer thumbnail.
+    bool verifyLayerFromChunks(
+        uint16_t lid,
+        const std::vector<cv::Point2f>& q_pts,
+        const std::vector<int8_t>& q_i8,
+        const std::vector<int32_t>& q_n2,
+        const cv::Size& frame_size,
+        const cv::Mat& ui_mask,
+        double timestamp_seconds,
+        double unit_scale,
+        double win_min_x,
+        double win_min_y,
+        double win_max_x,
+        double win_max_y,
+        double min_scale_ratio,
+        double max_scale_ratio,
+        BigMapGeometry& out_geom,
+        double& out_score,
+        BigMapRegistrationStats* stats = nullptr
+    ) const {
+        if (lid >= layers.size()) return false;
+        const auto& lm = layers[lid];
+        if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0) return false;
+
+        // Collect matching chunk features in world AABB for layer `lid`
+        const auto t_gather0 = PackClock::now();
+        std::vector<cv::Point2f> ref_pts;
+        std::vector<const int8_t*> ref_descs;
+        std::vector<int32_t> ref_n2;
+        std::vector<std::shared_ptr<const MappedChunk>> pinned_chunks;
+
+        const double ref_min_x = (win_min_x - lm.info.origin_x) / lm.info.units_per_px;
+        const double ref_max_x = (win_max_x - lm.info.origin_x) / lm.info.units_per_px;
+        const double ref_min_y = (win_min_y - lm.info.origin_y) / lm.info.units_per_px;
+        const double ref_max_y = (win_max_y - lm.info.origin_y) / lm.info.units_per_px;
+
+        for (const auto& cm : chunks) {
+            if (cm.num_bm_features == 0 || cm.space != lm.info.space) continue;
+            if (cm.max_x < win_min_x || cm.min_x > win_max_x ||
+                cm.max_y < win_min_y || cm.min_y > win_max_y) {
+                continue;
+            }
+            if (stats) ++stats->chunks_checked;
+            auto mc = getChunk(cm.chunk_id);
+            if (!mc) continue;
+            pinned_chunks.push_back(mc);
+            const uint32_t n = mc->header.num_bm_features;
+            for (uint32_t i = 0; i < n; ++i) {
+                if (mc->bm_layers[i] != lid) continue;
+                const float rx = mc->bm_pts[i * 2];
+                const float ry = mc->bm_pts[i * 2 + 1];
+                if (rx < ref_min_x || rx > ref_max_x || ry < ref_min_y || ry > ref_max_y) continue;
+                ref_pts.emplace_back(rx, ry);
+                ref_descs.push_back(mc->bm_desc + static_cast<size_t>(i) * 64);
+                ref_n2.push_back(mc->bm_n2[static_cast<size_t>(i)]);
+            }
+        }
+        if (stats) {
+            stats->ref_features_checked += static_cast<int>(ref_pts.size());
+            stats->chunk_gather_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_gather0).count();
+        }
+        if (ref_pts.size() < 12) return false;
+
+        const auto t_match0 = PackClock::now();
+        std::vector<MatchItem> good;
+        matchSingleWindowI8_64(
+            q_i8.data(), q_n2.data(), q_pts.size(),
+            ref_descs.data(), ref_n2.data(), ref_pts.size(), good);
+        if (stats) {
+            stats->verify_match_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_match0).count();
+        }
+        if (good.size() < 12) return false;
+
+        return verifyLayerMatches(
+            lid, q_pts, ref_pts, good, frame_size, ui_mask, timestamp_seconds, unit_scale,
+            min_scale_ratio, max_scale_ratio, out_geom, out_score, stats);
+    }
 };
 
 PackV2::PackV2(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -741,6 +1675,10 @@ std::shared_ptr<PackV2> PackV2::open(const std::string& directory, const std::st
     impl->ivf_pts_size = reinterpret_cast<const float*>(base + h.ivf_pts_off);
     impl->ivf_layers = reinterpret_cast<const uint16_t*>(base + h.ivf_layers_off);
     impl->ivf_desc = reinterpret_cast<const int8_t*>(base + h.ivf_desc_off);
+    impl->ivf_n2.resize(h.num_bm_features);
+    for (uint32_t i = 0; i < h.num_bm_features; ++i) {
+        impl->ivf_n2[i] = norm2I8_64(impl->ivf_desc + static_cast<size_t>(i) * 64);
+    }
 
     // PCA views
     impl->pca_mean = cv::Mat(1, 128, CV_32F, const_cast<uint8_t*>(base + h.pca_mean_off)).clone();
@@ -859,7 +1797,7 @@ BigMapGeometry PackV2::registerBigMap(
     else if (frame.channels() == 4) cv::cvtColor(frame, gray, cv::COLOR_BGRA2GRAY);
     else return rejected;
 
-    cv::Mat ui_mask = bigMapGeometryMask(frame.size());
+    cv::Mat ui_mask = impl_->getUiMask(frame.size());
     std::vector<cv::Point2f> q_pts;
     std::vector<float> q_sizes;
     cv::Mat q_desc_128;
@@ -996,44 +1934,18 @@ BigMapGeometry PackV2::registerBigMap(
     }
 
     // Fine int8[64] top-k per query across probed IVF lists
-    struct AnnHit { int32_t d2; uint32_t idx; };
     std::vector<std::vector<AnnHit>> q_hits(n_q);
     for (int qi = 0; qi < n_q; ++qi) q_hits[qi].reserve(static_cast<size_t>(topk_eff) * 2);
 
-    std::vector<int32_t> list_n2;
     for (uint32_t cid = 0; cid < nlist; ++cid) {
         const auto& qs = list_to_queries[cid];
         if (qs.empty()) continue;
         const uint32_t s = impl_->ivf_offsets[cid];
         const uint32_t e = impl_->ivf_offsets[cid + 1];
         if (e <= s) continue;
-        const uint32_t len = e - s;
-        list_n2.resize(len);
-        for (uint32_t j = 0; j < len; ++j) {
-            list_n2[j] = norm2I8_64(impl_->ivf_desc + static_cast<size_t>(s + j) * 64);
-        }
-        for (int qi : qs) {
-            const int8_t* qp = q_i8.data() + static_cast<size_t>(qi) * 64;
-            const int32_t qn = q_n2[static_cast<size_t>(qi)];
-            auto& hits = q_hits[qi];
-            for (uint32_t j = 0; j < len; ++j) {
-                const int8_t* rp = impl_->ivf_desc + static_cast<size_t>(s + j) * 64;
-                const int32_t d2 = qn + list_n2[j] - 2 * dotI8_64(qp, rp);
-                if (static_cast<int>(hits.size()) < topk_eff) {
-                    hits.push_back({d2, s + j});
-                    if (static_cast<int>(hits.size()) == topk_eff) {
-                        std::make_heap(hits.begin(), hits.end(),
-                                       [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
-                    }
-                } else if (d2 < hits.front().d2) {
-                    std::pop_heap(hits.begin(), hits.end(),
-                                  [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
-                    hits.back() = {d2, s + j};
-                    std::push_heap(hits.begin(), hits.end(),
-                                   [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
-                }
-            }
-        }
+        probeIvfList(
+            qs, q_i8.data(), q_n2.data(), impl_->ivf_desc, impl_->ivf_n2.data(),
+            s, e - s, topk_eff, q_hits);
     }
 
     // 1-point Hough voting over (layer_id, bx, by, bs)
@@ -1134,20 +2046,173 @@ BigMapGeometry PackV2::registerBigMap(
         stats->hough_hyps = static_cast<int>(hyps.size());
     }
 
-    // Verify top-K Hough hypotheses against spatial chunks
+    // Verify top-K Hough hypotheses against spatial chunks.
+    // Deduplicate chunk feature matching across hypotheses that land on the same layer while
+    // preserving exact canonical (chunk, i) scan order and exact original hypothesis order for RANSAC/RNG.
     std::vector<VerifiedCand> global_cands;
-    int global_checked = 0;
-    for (const auto& hyp : hyps) {
-        ++global_checked;
+    const size_t num_hyps = hyps.size();
+    const int global_checked = static_cast<int>(num_hyps);
+
+    struct HypWindow {
+        double win_min_x, win_min_y, win_max_x, win_max_y;
+        double ref_min_x, ref_min_y, ref_max_x, ref_max_y;
+    };
+    std::vector<HypWindow> hyp_wins(num_hyps);
+    std::unordered_map<uint16_t, std::vector<size_t>> by_layer;
+    std::vector<uint16_t> layer_order;
+    for (size_t hi = 0; hi < num_hyps; ++hi) {
+        const auto& hyp = hyps[hi];
         const double s_est = unit_scale * std::exp2(hyp.log2_s);
         const double half_w = 0.85 * frame.cols / std::max(s_est, 1e-6);
         const double half_h = 0.85 * frame.rows / std::max(s_est, 1e-6);
+        auto& w = hyp_wins[hi];
+        w.win_min_x = hyp.xc - half_w;
+        w.win_min_y = hyp.yc - half_h;
+        w.win_max_x = hyp.xc + half_w;
+        w.win_max_y = hyp.yc + half_h;
+        if (hyp.lid < impl_->layers.size()) {
+            const auto& lm = impl_->layers[hyp.lid];
+            w.ref_min_x = (w.win_min_x - lm.info.origin_x) / lm.info.units_per_px;
+            w.ref_max_x = (w.win_max_x - lm.info.origin_x) / lm.info.units_per_px;
+            w.ref_min_y = (w.win_min_y - lm.info.origin_y) / lm.info.units_per_px;
+            w.ref_max_y = (w.win_max_y - lm.info.origin_y) / lm.info.units_per_px;
+        }
+        auto& vec = by_layer[hyp.lid];
+        if (vec.empty()) layer_order.push_back(hyp.lid);
+        vec.push_back(hi);
+    }
+
+    // Per-hypothesis precomputed matches + pointer to the layer's union ref_pts buffer
+    struct LayerUnionBuffer {
+        std::vector<cv::Point2f> pts;
+    };
+    std::vector<LayerUnionBuffer> union_buffers;
+    union_buffers.reserve(layer_order.size());
+    std::vector<int> hyp_buf_idx(num_hyps, -1);
+    std::vector<std::vector<MatchItem>> hyp_goods(num_hyps);
+
+    for (uint16_t lid : layer_order) {
+        if (lid >= impl_->layers.size()) continue;
+        const auto& lm = impl_->layers[lid];
+        if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0) continue;
+        const auto& hlist = by_layer[lid];
+        if (hlist.size() < 2) continue; // handled directly in the hypothesis loop below
+
+        for (size_t base_k = 0; base_k < hlist.size(); base_k += 64) {
+            const int k_count = static_cast<int>(std::min<size_t>(64, hlist.size() - base_k));
+            double u_min_x = std::numeric_limits<double>::infinity();
+            double u_min_y = std::numeric_limits<double>::infinity();
+            double u_max_x = -std::numeric_limits<double>::infinity();
+            double u_max_y = -std::numeric_limits<double>::infinity();
+            for (int k = 0; k < k_count; ++k) {
+                const auto& w = hyp_wins[hlist[base_k + k]];
+                u_min_x = std::min(u_min_x, w.win_min_x);
+                u_min_y = std::min(u_min_y, w.win_min_y);
+                u_max_x = std::max(u_max_x, w.win_max_x);
+                u_max_y = std::max(u_max_y, w.win_max_y);
+            }
+
+            const auto t_g0 = PackClock::now();
+            union_buffers.emplace_back();
+            const int buf_id = static_cast<int>(union_buffers.size() - 1);
+            auto& u_pts = union_buffers.back().pts;
+            std::vector<const int8_t*> u_descs;
+            std::vector<int32_t> u_n2;
+            std::vector<uint64_t> u_masks;
+            std::vector<std::shared_ptr<const MappedChunk>> pinned_chunks;
+            size_t ref_counts[64] = {};
+
+            for (const auto& cm : impl_->chunks) {
+                if (cm.num_bm_features == 0 || cm.space != lm.info.space) continue;
+                if (cm.max_x < u_min_x || cm.min_x > u_max_x ||
+                    cm.max_y < u_min_y || cm.min_y > u_max_y) {
+                    continue;
+                }
+                uint64_t cmask = 0;
+                for (int k = 0; k < k_count; ++k) {
+                    const auto& w = hyp_wins[hlist[base_k + k]];
+                    if (!(cm.max_x < w.win_min_x || cm.min_x > w.win_max_x ||
+                          cm.max_y < w.win_min_y || cm.min_y > w.win_max_y)) {
+                        cmask |= (1ULL << k);
+                    }
+                }
+                if (cmask == 0) continue;
+                if (stats) ++stats->chunks_checked;
+                auto mc = impl_->getChunk(cm.chunk_id);
+                if (!mc) continue;
+                pinned_chunks.push_back(mc);
+                const uint32_t n = mc->header.num_bm_features;
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (mc->bm_layers[i] != lid) continue;
+                    const float rx = mc->bm_pts[i * 2];
+                    const float ry = mc->bm_pts[i * 2 + 1];
+                    uint64_t fmask = 0;
+                    uint64_t rem = cmask;
+                    while (rem != 0) {
+                        const int k = __builtin_ctzll(rem);
+                        rem &= (rem - 1);
+                        const auto& w = hyp_wins[hlist[base_k + k]];
+                        if (!(rx < w.ref_min_x || rx > w.ref_max_x || ry < w.ref_min_y || ry > w.ref_max_y)) {
+                            fmask |= (1ULL << k);
+                            ++ref_counts[k];
+                        }
+                    }
+                    if (fmask == 0) continue;
+                    u_pts.emplace_back(rx, ry);
+                    u_descs.push_back(mc->bm_desc + static_cast<size_t>(i) * 64);
+                    u_n2.push_back(mc->bm_n2[static_cast<size_t>(i)]);
+                    u_masks.push_back(fmask);
+                }
+            }
+            if (stats) {
+                stats->ref_features_checked += static_cast<int>(u_pts.size());
+                stats->chunk_gather_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_g0).count();
+            }
+
+            uint64_t active_mask = 0;
+            for (int k = 0; k < k_count; ++k) {
+                hyp_buf_idx[hlist[base_k + k]] = buf_id;
+                if (ref_counts[k] >= 12) active_mask |= (1ULL << k);
+            }
+            if (active_mask != 0 && !u_pts.empty()) {
+                const auto t_m0 = PackClock::now();
+                std::vector<MatchItem> batch_good[64];
+                matchMultiWindowI8_64(
+                    q_i8.data(), q_n2.data(), q_pts.size(),
+                    u_descs.data(), u_n2.data(), u_masks.data(), u_pts.size(),
+                    k_count, active_mask, batch_good);
+                if (stats) {
+                    stats->verify_match_ms += std::chrono::duration<double, std::milli>(PackClock::now() - t_m0).count();
+                }
+                for (int k = 0; k < k_count; ++k) {
+                    if ((active_mask & (1ULL << k)) != 0) {
+                        hyp_goods[hlist[base_k + k]] = std::move(batch_good[k]);
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t hi = 0; hi < num_hyps; ++hi) {
+        const auto& hyp = hyps[hi];
         BigMapGeometry g;
         double sc = 0.0;
-        if (impl_->verifyLayerFromChunks(
+        bool ok = false;
+        if (hyp_buf_idx[hi] >= 0) {
+            if (hyp_goods[hi].size() >= 12) {
+                ok = impl_->verifyLayerMatches(
+                    hyp.lid, q_pts, union_buffers[hyp_buf_idx[hi]].pts, hyp_goods[hi],
+                    frame.size(), ui_mask, timestamp_seconds, unit_scale,
+                    0.1, 6.0, g, sc, stats);
+            }
+        } else {
+            const auto& w = hyp_wins[hi];
+            ok = impl_->verifyLayerFromChunks(
                 hyp.lid, q_pts, q_i8, q_n2, frame.size(), ui_mask, timestamp_seconds, unit_scale,
-                hyp.xc - half_w, hyp.yc - half_h, hyp.xc + half_w, hyp.yc + half_h,
-                0.1, 6.0, g, sc, stats)) {
+                w.win_min_x, w.win_min_y, w.win_max_x, w.win_max_y,
+                0.1, 6.0, g, sc, stats);
+        }
+        if (ok) {
             global_cands.push_back({std::move(g), sc});
         }
     }
@@ -1229,31 +2294,10 @@ void PackV2::findMinimapCandidates(
         if (rfeats.size() < 6) continue;
         if (stats) ++stats->layers_checked;
         const auto& lm = impl_->layers[lid];
-        struct MHit { int q; int r; int32_t d2; };
-        std::vector<MHit> good;
-        good.reserve(n_q);
-        for (size_t qi = 0; qi < n_q; ++qi) {
-            const uint8_t* qp = q_u8.data() + qi * 128;
-            int32_t best1 = std::numeric_limits<int32_t>::max();
-            int32_t best2 = std::numeric_limits<int32_t>::max();
-            int best_r = -1;
-            for (size_t ri = 0; ri < rfeats.size(); ++ri) {
-                const int32_t d2 = l2SqU8_128(qp, rfeats[ri].second);
-                if (d2 < best1) {
-                    best2 = best1;
-                    best1 = d2;
-                    best_r = static_cast<int>(ri);
-                } else if (d2 < best2) {
-                    best2 = d2;
-                }
-            }
-            if (best_r >= 0 && best2 > 0 &&
-                static_cast<int64_t>(best1) * 25 < static_cast<int64_t>(best2) * 16) {
-                good.push_back({static_cast<int>(qi), best_r, best1});
-            }
-        }
+        std::vector<MatchItem> good;
+        matchMinimapLayerU8_128(q_u8.data(), n_q, rfeats, good);
         if (good.size() < 6) continue;
-        std::sort(good.begin(), good.end(), [](const MHit& a, const MHit& b) { return a.d2 < b.d2; });
+        std::sort(good.begin(), good.end(), [](const MatchItem& a, const MatchItem& b) { return a.d2 < b.d2; });
 
         std::vector<cv::Point2f> src;
         std::vector<cv::Point2f> dst;

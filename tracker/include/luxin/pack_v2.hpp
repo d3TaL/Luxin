@@ -211,4 +211,21 @@ private:
     LayerLatch layer_latch_;
 };
 
+namespace pack_v2_simd {
+
+int32_t dotI8_64Scalar(const int8_t* a, const int8_t* b);
+int32_t dotI8_64(const int8_t* a, const int8_t* b);
+int32_t l2SqU8_128Scalar(const uint8_t* a, const uint8_t* b);
+int32_t l2SqU8_128(const uint8_t* a, const uint8_t* b);
+
+#if defined(__aarch64__)
+bool hasArmDotProd();
+int32_t dotI8_64Neon(const int8_t* a, const int8_t* b);
+int32_t dotI8_64DotProd(const int8_t* a, const int8_t* b);
+int32_t l2SqU8_128Neon(const uint8_t* a, const uint8_t* b);
+int32_t l2SqU8_128DotProd(const uint8_t* a, const uint8_t* b);
+#endif
+
+} // namespace pack_v2_simd
+
 } // namespace luxin

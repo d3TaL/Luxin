@@ -1,6 +1,7 @@
 #include "bigmap_motion_math.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -178,6 +179,42 @@ void ControlLatch::observe(MotionControlObservation &c, bool moving) {
 }
 
 namespace {
+std::atomic<bool> g_lk_pyramid_cache_enabled{true};
+
+struct LkPyramid {
+    std::vector<cv::Mat> mats;
+    int max_level = -1;
+    int requested_level = -1;
+    cv::Size size;
+    void clear() {
+        mats.clear();
+        max_level = -1;
+        requested_level = -1;
+        size = {};
+    }
+    bool validFor(const cv::Mat &img, int needed_level) const {
+        return !mats.empty() && requested_level >= needed_level && size == img.size();
+    }
+};
+
+void ensureLkPyramid(const cv::Mat &img, int needed_level, LkPyramid &pyr) {
+    if (pyr.validFor(img, needed_level))
+        return;
+    pyr.clear();
+    if (img.empty())
+        return;
+    pyr.max_level = cv::buildOpticalFlowPyramid(img, pyr.mats, {21, 21}, needed_level, true);
+    pyr.requested_level = needed_level;
+    pyr.size = img.size();
+}
+
+std::vector<cv::Mat> pyramidPrefix(const LkPyramid &pyr, int level) {
+    const size_t wanted = static_cast<size_t>(level + 1) * 2;
+    if (pyr.mats.size() <= wanted)
+        return pyr.mats;
+    return std::vector<cv::Mat>(pyr.mats.begin(), pyr.mats.begin() + wanted);
+}
+
 cv::Mat gray360(const cv::Mat &frame, bool rgba, cv::Mat &owned_full_gray) {
     cv::Mat gray, small;
     if (frame.channels() == 1) {
@@ -244,10 +281,13 @@ bool staticPixels(const cv::Mat &prev, const cv::Mat &now, const cv::Mat &mask) 
     return true;
 }
 BigMapMotionStep trackLK(const cv::Mat &prev, const cv::Mat &now, const Masks &masks,
-                       const std::optional<Pose> &prediction, bool debug_points = false) {
+                       const std::optional<Pose> &prediction, bool debug_points = false,
+                       LkPyramid *prev_pyr = nullptr, LkPyramid *now_pyr = nullptr) {
     auto start = Clock::now();
     std::vector<cv::Point2f> points;
     cv::goodFeaturesToTrack(prev, points, 250, .01, std::max(6, prev.rows / 36), masks.corners, 7);
+    const bool use_cache = prev_pyr != nullptr && now_pyr != nullptr &&
+                           g_lk_pyramid_cache_enabled.load(std::memory_order_relaxed);
     auto attempt = [&](const Pose *pred) {
         BigMapMotionStep r;
         r.reason = "insufficient_corners";
@@ -255,21 +295,34 @@ BigMapMotionStep trackLK(const cv::Mat &prev, const cv::Mat &now, const Masks &m
             return r;
         std::vector<cv::Point2f> forward, back;
         std::vector<uchar> valid, reverse;
-        auto flow = [&](const cv::Mat &a, const cv::Mat &b, const auto &from, auto &to, auto &status,
-                        const Pose *init) {
+        auto flow = [&](const cv::Mat &a, const cv::Mat &b, LkPyramid *pa, LkPyramid *pb,
+                        const auto &from, auto &to, auto &status, const Pose *init) {
             if (init)
                 for (auto p : from)
                     to.push_back(project(*init, p));
-            cv::calcOpticalFlowPyrLK(a, b, from, to, status, cv::noArray(), {21, 21},
-                                     !init && a.rows >= 540 ? 3 : 2,
-                                     {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, .01},
-                                     init ? cv::OPTFLOW_USE_INITIAL_FLOW : 0);
+            const int level = !init && a.rows >= 540 ? 3 : 2;
+            const auto criteria = cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, .01);
+            const int flags = init ? cv::OPTFLOW_USE_INITIAL_FLOW : 0;
+            if (use_cache) {
+                ensureLkPyramid(a, level, *pa);
+                ensureLkPyramid(b, level, *pb);
+                if (pa->max_level > level || pb->max_level > level) {
+                    auto sa = pyramidPrefix(*pa, level);
+                    auto sb = pyramidPrefix(*pb, level);
+                    cv::calcOpticalFlowPyrLK(sa, sb, from, to, status, cv::noArray(), {21, 21}, level, criteria, flags);
+                } else {
+                    cv::calcOpticalFlowPyrLK(pa->mats, pb->mats, from, to, status, cv::noArray(), {21, 21}, level,
+                                             criteria, flags);
+                }
+            } else {
+                cv::calcOpticalFlowPyrLK(a, b, from, to, status, cv::noArray(), {21, 21}, level, criteria, flags);
+            }
         };
-        flow(prev, now, points, forward, valid, pred);
+        flow(prev, now, prev_pyr, now_pyr, points, forward, valid, pred);
         Pose inverse;
         if (pred)
             inverse = pred->inv();
-        flow(now, prev, forward, back, reverse, pred ? &inverse : nullptr);
+        flow(now, prev, now_pyr, prev_pyr, forward, back, reverse, pred ? &inverse : nullptr);
         Points p, q;
         for (size_t i = 0; i < points.size(); ++i) {
             if (!valid[i] || !reverse[i] || !(cv::norm(points[i] - back[i]) <= 1.5))
@@ -368,8 +421,9 @@ bool validSimilarity(const Pose &p) {
 }
 
 BigMapMotionStep track(const cv::Mat &prev, const cv::Mat &now, const Masks &masks,
-                       const std::optional<Pose> &prediction, bool debug_points) {
-    auto r = trackLK(prev, now, masks, prediction, debug_points);
+                       const std::optional<Pose> &prediction, bool debug_points,
+                       LkPyramid *prev_pyr = nullptr, LkPyramid *now_pyr = nullptr) {
+    auto r = trackLK(prev, now, masks, prediction, debug_points, prev_pyr, now_pyr);
     if (r.ok) return r;
     const auto start = Clock::now();
     r.fallback_tried = true;
@@ -456,6 +510,7 @@ struct Snapshot {
     uint64_t epoch;
     int64_t ts;
     cv::Mat gray;
+    LkPyramid pyr;
     bool connected;
     bool bound;
     std::optional<Pose> expected; // K -> snapshot, retained solely for cross-epoch conflict checking
@@ -467,6 +522,7 @@ struct Suspicion {
 struct Epoch {
     cv::Size size;
     cv::Mat good;
+    LkPyramid good_pyr;
     Masks masks;
     Pose chain = Pose::eye(), previous = Pose::eye();
     int64_t good_ts = -1, previous_dt = 0, request_ts = -1, abs_ts = -1;
@@ -481,9 +537,10 @@ struct Epoch {
     cv::Vec3d measurement{}, filtered{}, velocity{};
     std::deque<Sample> history;
     bool overBudget() const { return path - abs_path > kPathBudget || zoom - abs_zoom > kZoomBudget; }
-    void record(int64_t ts, const cv::Mat &gray) {
+    void record(int64_t ts, const cv::Mat &gray, LkPyramid pyr = {}) {
         good_ts = ts;
         good = gray;
+        good_pyr = std::move(pyr);
         history.push_back({ts, chain, path, zoom});
         // >=5s even at 240Hz, and at least 240 poses at slower normal capture rates.
         while (history.size() > 2048 || (history.size() > 240 && ts - history.front().ts > kHistory))
@@ -491,6 +548,10 @@ struct Epoch {
     }
 };
 } // namespace
+bool lkPyramidCacheEnabledForTest() { return g_lk_pyramid_cache_enabled.load(std::memory_order_relaxed); }
+void setLkPyramidCacheEnabledForTest(bool enabled) {
+    g_lk_pyramid_cache_enabled.store(enabled, std::memory_order_relaxed);
+}
 bool controlMoving(const Pose &step, cv::Size work_size) { return maxTravel(step, work_size) >= 2.; }
 bool competingFallback(const Points &p, const Points &q, const std::vector<uchar> &mask,
                        const BigMapMotionStep &winner, cv::Size size) {
@@ -581,7 +642,7 @@ struct BigMapMotionSession::State {
     Pose toWork(Pose p) const {
         return changeUnits(p, double(e.masks.ui.cols) / e.size.width, double(e.masks.ui.rows) / e.size.height);
     }
-    void advance(const cv::Mat &gray, int64_t ts, BigMapMotionStep &step) {
+    void advance(const cv::Mat &gray, int64_t ts, BigMapMotionStep &step, LkPyramid now_pyr = {}) {
         const auto dt = ts - e.good_ts;
         const auto frame_step = toFrame(step.work);
         e.chain = frame_step * e.chain;
@@ -603,7 +664,7 @@ struct BigMapMotionSession::State {
         }
         e.previous_dt = dt;
         e.previous = step.work;
-        e.record(ts, gray);
+        e.record(ts, gray, std::move(now_pyr));
     }
     std::optional<Pose> prediction(int64_t dt, bool bridge = false) const {
         if (e.previous_dt <= 0)
@@ -618,8 +679,8 @@ struct BigMapMotionSession::State {
                                          e.velocity[2] * seconds + (1 - scale) * e.size.height * .5);
         return validSimilarity(forecast) ? std::optional<Pose>(toWork(forecast)) : std::nullopt;
     }
-    void request(const cv::Mat &frame, cv::Mat &full_gray, const cv::Mat &gray, const Refs &refs,
-                 int64_t ts, bool connected, BigMapMotionStats &out, bool rgba) {
+    void request(const cv::Mat &frame, cv::Mat &full_gray, const cv::Mat &gray, const LkPyramid &now_pyr,
+                 const Refs &refs, int64_t ts, bool connected, BigMapMotionStats &out, bool rgba) {
         if (worker.valid() || (refs.empty() && (!pack_v2 || !pack_v2->isValid())))
             return;
         const bool slow = out.step.ok && maxTravel(out.step.work, gray.size()) <= kSlow;
@@ -681,7 +742,7 @@ struct BigMapMotionSession::State {
             });
         }
         if (worker.valid()) {
-            snapshot = Snapshot{epoch, ts, gray, connected, bool(e.applied),
+            snapshot = Snapshot{epoch, ts, gray, now_pyr, connected, bool(e.applied),
                                 e.applied && connected ? std::optional<Pose>(e.chain * *e.applied) : std::nullopt};
             out.requested = true;
         } else {
@@ -724,7 +785,7 @@ struct BigMapMotionSession::State {
         e.abs_zoom = sample.zoom;
         return true;
     }
-    bool collectResult(const cv::Mat &gray, int64_t ts, const std::optional<Snapshot> &snap,
+    bool collectResult(const cv::Mat &gray, LkPyramid &now_pyr, int64_t ts, std::optional<Snapshot> &snap,
                        const BigMapGeometry &a, BigMapMotionStats &out) {
         if (!snap) { out.abs_reason = "epoch_mismatch"; return false; }
         if (a.mode != "found") { out.abs_reason = "not_found"; return false; }
@@ -761,7 +822,8 @@ struct BigMapMotionSession::State {
         }
         // No continuous chain. A fresh snapshot-to-current LK measurement is required;
         // never stamp the absolute result with the consumption time. Rebase only on success.
-        auto bridge = track(snap->gray, gray, e.masks, prediction(ts - snap->ts, true), debug_points);
+        auto bridge = track(snap->gray, gray, e.masks, prediction(ts - snap->ts, true), debug_points,
+                            &snap->pyr, &now_pyr);
         if (!bridge.ok) { out.abs_reason = "bridge_failed"; return false; }
         if (snap->epoch != epoch && snap->bound) {
             if (!snap->expected) { out.abs_reason = "unbound_conflict"; return false; }
@@ -797,16 +859,16 @@ struct BigMapMotionSession::State {
             invalidate(false,true);
             e.size = size;
             e.masks.prepare(gray.size());
-            e.record(snap->ts, snap->gray);
+            e.record(snap->ts, snap->gray, snap->pyr);
             adopt(abs, a, e.history.back(), out);
         }
-        advance(gray, ts, bridge);
+        advance(gray, ts, bridge, now_pyr);
         e.failures = 0;
         out.step = bridge;
         out.bridge = true;
         return true;
     }
-    void collect(const cv::Mat &gray, int64_t ts, BigMapMotionStats &out) {
+    void collect(const cv::Mat &gray, LkPyramid &now_pyr, int64_t ts, BigMapMotionStats &out) {
         if (!worker.valid() || worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;
         auto snap = std::move(snapshot);
@@ -826,7 +888,7 @@ struct BigMapMotionSession::State {
             out.abs_mode = a.mode == "found" ? "found" : a.mode == "ambiguous" ? "ambiguous" :
                            a.mode == "rejected" ? "rejected" : "none";
             out.absolute = "discarded";
-            adopted = collectResult(gray, ts, snap, a, out);
+            adopted = collectResult(gray, now_pyr, ts, snap, a, out);
         } catch (const std::exception &) {
             out.absolute = "search_failed";
             out.abs_reason = "search_failed";
@@ -844,7 +906,7 @@ struct BigMapMotionSession::State {
                     bound_space.clear();
                     e.size = frame_size;
                     e.masks.prepare(gray.size());
-                    e.record(ts, gray);
+                    e.record(ts, gray, now_pyr);
                     e.urgent = true;
                 }
             }
@@ -883,18 +945,22 @@ struct BigMapMotionSession::State {
         // An LK bridge is measured against last_good (or a snapshot), not the preceding
         // capture. Never apply that transform to the intervening frame for ROI evidence.
         cv::Mat previous_gray;
+        LkPyramid now_pyr;
         if (e.good.empty())
             e.record(ts, gray);
         else {
             const int64_t gap = ts - e.good_ts;
-            if (gap <= kBridge) out.step = track(e.good, gray, e.masks, prediction(gap, e.failures > 0), debug_points);
-            else out.step.reason = "bridge_expired";
+            if (gap <= kBridge)
+                out.step = track(e.good, gray, e.masks, prediction(gap, e.failures > 0), debug_points,
+                                 &e.good_pyr, &now_pyr);
+            else
+                out.step.reason = "bridge_expired";
             if (out.step.ok) {
                 out.bridge = e.failures > 0;
                 e.failures = 0;
                 if (!out.bridge)
                     previous_gray = e.good;
-                advance(gray, ts, out.step);
+                advance(gray, ts, out.step, now_pyr);
                 e.fallback_streak = out.step.fallback_ok ? e.fallback_streak + 1 : 0;
                 if (e.fallback_streak == 3) e.urgent = true;
                 if (!validSimilarity(e.chain)) {
@@ -913,13 +979,13 @@ struct BigMapMotionSession::State {
                     invalidate(false,true); // only an internal tracking rebase retains the outstanding snapshot
                     e.size = frame.size();
                     e.masks.prepare(gray.size());
-                    e.record(ts,gray);
+                    e.record(ts, gray, now_pyr);
                     e.urgent = true;
                 }
             }
         }
         const auto before = epoch;
-        collect(gray, ts, out);
+        collect(gray, now_pyr, ts, out);
         if (before != epoch && !out.bridge && !out.lost)
             return r;
         const bool adjacent = !out.lost && !previous_gray.empty() && out.step.ok && !out.bridge;
@@ -957,7 +1023,7 @@ struct BigMapMotionSession::State {
         if (e.overBudget() && !e.budget_was_exceeded)
             e.urgent = true;
         e.budget_was_exceeded = e.overBudget();
-        request(frame, full_gray, gray, refs, ts, e.good_ts == ts, out, rgba);
+        request(frame, full_gray, gray, now_pyr, refs, ts, e.good_ts == ts, out, rgba);
         out.chain = e.chain;
         out.path_since_abs = e.path - e.abs_path;
         out.zoom_since_abs = e.zoom - e.abs_zoom;

@@ -6,12 +6,14 @@
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -323,9 +325,119 @@ std::string mutateField(const std::string& tsv, const std::string& target_frame,
     return oss.str();
 }
 
+int testSimdKernelsBitExact() {
+    auto checkDot = [](const std::array<int8_t, 64>& a, const std::array<int8_t, 64>& b) -> int {
+        const int32_t expected = luxin::pack_v2_simd::dotI8_64Scalar(a.data(), b.data());
+        REQUIRE(luxin::pack_v2_simd::dotI8_64(a.data(), b.data()) == expected);
+#if defined(__aarch64__)
+        REQUIRE(luxin::pack_v2_simd::dotI8_64Neon(a.data(), b.data()) == expected);
+        if (luxin::pack_v2_simd::hasArmDotProd()) {
+            REQUIRE(luxin::pack_v2_simd::dotI8_64DotProd(a.data(), b.data()) == expected);
+        }
+#endif
+        return 0;
+    };
+
+    auto checkL2 = [](const std::array<uint8_t, 128>& a, const std::array<uint8_t, 128>& b) -> int {
+        const int32_t expected = luxin::pack_v2_simd::l2SqU8_128Scalar(a.data(), b.data());
+        REQUIRE(luxin::pack_v2_simd::l2SqU8_128(a.data(), b.data()) == expected);
+#if defined(__aarch64__)
+        REQUIRE(luxin::pack_v2_simd::l2SqU8_128Neon(a.data(), b.data()) == expected);
+        if (luxin::pack_v2_simd::hasArmDotProd()) {
+            REQUIRE(luxin::pack_v2_simd::l2SqU8_128DotProd(a.data(), b.data()) == expected);
+        }
+#endif
+        return 0;
+    };
+
+    // Extreme values for dotI8_64 (-128..127), including -128 * -128 which overflows naive int16 accumulation.
+    {
+        std::array<int8_t, 64> a{}, b{};
+        a.fill(-128); b.fill(-128);
+        REQUIRE(luxin::pack_v2_simd::dotI8_64Scalar(a.data(), b.data()) == 64 * 16384);
+        if (checkDot(a, b) != 0) return 1;
+
+        a.fill(127); b.fill(127);
+        if (checkDot(a, b) != 0) return 1;
+
+        a.fill(-128); b.fill(127);
+        REQUIRE(luxin::pack_v2_simd::dotI8_64Scalar(a.data(), b.data()) == -64 * 16256);
+        if (checkDot(a, b) != 0) return 1;
+
+        for (size_t i = 0; i < 64; ++i) {
+            a[i] = (i % 2 == 0) ? static_cast<int8_t>(-128) : static_cast<int8_t>(127);
+            b[i] = (i % 2 == 0) ? static_cast<int8_t>(127) : static_cast<int8_t>(-128);
+        }
+        if (checkDot(a, b) != 0) return 1;
+
+        a.fill(0); b.fill(0);
+        if (checkDot(a, b) != 0) return 1;
+
+        for (size_t i = 0; i < 64; ++i) {
+            a.fill(0); b.fill(0);
+            a[i] = -128; b[i] = -128;
+            if (checkDot(a, b) != 0) return 1;
+            a[i] = -128; b[i] = 127;
+            if (checkDot(a, b) != 0) return 1;
+        }
+
+        std::mt19937 rng(1234567);
+        std::uniform_int_distribution<int> dist(-128, 127);
+        for (int t = 0; t < 500; ++t) {
+            for (size_t i = 0; i < 64; ++i) {
+                a[i] = static_cast<int8_t>(dist(rng));
+                b[i] = static_cast<int8_t>(dist(rng));
+            }
+            if (checkDot(a, b) != 0) return 1;
+        }
+    }
+
+    // Extreme values for l2SqU8_128 (0..255).
+    {
+        std::array<uint8_t, 128> a{}, b{};
+        a.fill(0); b.fill(255);
+        REQUIRE(luxin::pack_v2_simd::l2SqU8_128Scalar(a.data(), b.data()) == 128 * 255 * 255);
+        if (checkL2(a, b) != 0) return 1;
+
+        a.fill(255); b.fill(0);
+        if (checkL2(a, b) != 0) return 1;
+
+        a.fill(173); b.fill(173);
+        REQUIRE(luxin::pack_v2_simd::l2SqU8_128Scalar(a.data(), b.data()) == 0);
+        if (checkL2(a, b) != 0) return 1;
+
+        for (size_t i = 0; i < 128; ++i) {
+            a[i] = (i % 2 == 0) ? static_cast<uint8_t>(0) : static_cast<uint8_t>(255);
+            b[i] = (i % 2 == 0) ? static_cast<uint8_t>(255) : static_cast<uint8_t>(0);
+        }
+        if (checkL2(a, b) != 0) return 1;
+
+        for (size_t i = 0; i < 128; ++i) {
+            a.fill(0); b.fill(0);
+            a[i] = 255; b[i] = 0;
+            if (checkL2(a, b) != 0) return 1;
+            a[i] = 0; b[i] = 255;
+            if (checkL2(a, b) != 0) return 1;
+        }
+
+        std::mt19937 rng(7654321);
+        std::uniform_int_distribution<int> dist(0, 255);
+        for (int t = 0; t < 500; ++t) {
+            for (size_t i = 0; i < 128; ++i) {
+                a[i] = static_cast<uint8_t>(dist(rng));
+                b[i] = static_cast<uint8_t>(dist(rng));
+            }
+            if (checkL2(a, b) != 0) return 1;
+        }
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (testSimdKernelsBitExact() != 0) return 1;
     REQUIRE(argc >= 2);
     const std::string cli_bin = argv[1];
 
