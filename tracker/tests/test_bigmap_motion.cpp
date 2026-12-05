@@ -1151,6 +1151,95 @@ void lkPyramidCacheBitExact(const Map &map) {
         }
     }
 }
+
+void adaptiveCalmRefreshPeriod(const Map &map) {
+    const cv::Mat still = map.frame(Pose::eye());
+    auto advanceStill = [](Stub &s, const cv::Mat &img, int64_t total_ms) {
+        const int64_t step_ms = 200;
+        for (int64_t elapsed_ms = 0; elapsed_ms < total_ms; elapsed_ms += step_ms) {
+            const int64_t dt = std::min(step_ms, total_ms - elapsed_ms);
+            s.feed(img, dt * ms);
+        }
+    };
+
+    Stub s;
+    s.lock(still);
+    check(s.requests == 1, "calm test initial request");
+
+    // 1st calm refresh fires at 2.0s (not at 1.8s).
+    advanceStill(s, still, 1800);
+    check(s.requests == 1, "calm test waits 2s before 1st refresh");
+    s.feed(still, 200 * ms);
+    check(s.requests == 2, "calm test fires 1st refresh at 2.0s");
+    s.reply(Pose::eye());
+    s.feed(still, 33 * ms);
+    check(std::string(s.stats.absolute) == "blend_small" && s.stats.jump_3120 < 2.0,
+          "calm test 1st refresh is calm blend_small");
+
+    // 2nd calm refresh fires at 2.0s (calm_abs_streak becomes 2).
+    advanceStill(s, still, 1800);
+    check(s.requests == 2, "calm test waits 2s before 2nd refresh");
+    s.feed(still, 200 * ms);
+    check(s.requests == 3, "calm test fires 2nd refresh at 2.0s");
+    s.reply(Pose::eye());
+    s.feed(still, 33 * ms);
+    check(std::string(s.stats.absolute) == "blend_small" && s.stats.jump_3120 < 2.0,
+          "calm test 2nd refresh is calm blend_small");
+
+    // 3rd refresh now uses kCalmRefresh = 4.0s (no request at 2.0s or 3.8s, fires at 4.0s).
+    advanceStill(s, still, 3800);
+    check(s.requests == 3, "calm test skips 2s refresh and waits up to 4s");
+    s.feed(still, 200 * ms);
+    check(s.requests == 4, "calm test fires 3rd refresh at 4.0s");
+
+    // A large jump (>= 2px in 3120 coords, e.g. 1.5px in 780-wide work = 6px in 3120) resets streak -> back to 2.0s.
+    s.reply(similarity(1.0, 1.5, 0.0));
+    s.feed(still, 33 * ms);
+    check(s.stats.jump_3120 >= 2.0, "calm test induced >=2px jump");
+    advanceStill(s, still, 1800);
+    check(s.requests == 4, "calm test waits 2s after jump reset");
+    s.feed(still, 200 * ms);
+    check(s.requests == 5, "calm test returns to 2.0s refresh after jump >= 2px");
+    // Re-establish calm streak = 2 (req 5 reply -> streak 1; req 6 at +2s -> reply -> streak 2)
+    s.reply(similarity(1.0, 1.5, 0.0));
+    s.feed(still, 33 * ms);
+    advanceStill(s, still, 2000);
+    check(s.requests == 6, "calm test re-establish 2nd calm refresh");
+    s.reply(similarity(1.0, 1.5, 0.0));
+    s.feed(still, 33 * ms);
+    // Confirm we are back in 4s calm mode (no request at +2.2s if still, but zoom > 0.15 resets to 2.0s).
+    Pose p = Pose::eye();
+    for (int i = 1; i <= 10; ++i) {
+        p = centered(std::exp(0.02 * i));
+        s.feed(map.frame(p), 33 * ms);
+    }
+    const cv::Mat zoomed = map.frame(p);
+    s.feed(zoomed, 33 * ms); // settle slow
+    advanceStill(s, zoomed, 1800);
+    check(s.requests == 7, "calm test returns to 2.0s refresh after zoom > 0.15");
+    const Pose zoomed_pose = p * similarity(1.0, 1.5, 0.0);
+    s.reply(zoomed_pose);
+    s.feed(zoomed, 33 * ms);
+    check(std::string(s.stats.absolute) == "blend_small" && s.stats.jump_3120 < 2.0,
+          "calm test pre-failure calm 1");
+
+    // Re-establish calm streak = 2 (req 7 reply -> streak 1; req 8 at +2s -> reply -> streak 2),
+    // then verify LK failure immediately resets back to 2.0s.
+    advanceStill(s, zoomed, 2000);
+    check(s.requests == 8, "calm test pre-failure calm 2 request");
+    s.reply(zoomed_pose);
+    s.feed(zoomed, 33 * ms);
+    check(std::string(s.stats.absolute) == "blend_small" && s.stats.jump_3120 < 2.0,
+          "calm test pre-failure calm 2");
+    // Single LK failure + bridge recovery
+    cv::Mat blank(size, CV_8U, cv::Scalar(0));
+    s.feed(blank, 33 * ms);
+    check(!s.stats.step.ok, "calm test induced LK failure");
+    s.feed(zoomed, 33 * ms);
+    check(s.stats.step.ok && s.stats.bridge, "calm test bridged after failure");
+    advanceStill(s, zoomed, 2000);
+    check(s.requests == 9, "calm test returns to 2.0s refresh after LK failure");
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -1201,6 +1290,7 @@ int main(int argc, char **argv) try {
     lateAbsoluteResult(map);
     localHintRefreshAndLoss();
     lkPyramidCacheBitExact(map);
+    adaptiveCalmRefreshPeriod(map);
     std::cout << "all-series max step corner (work px)=" << worst << '\n';
     std::cout << "PASS: " << checks << " checks\n";
     return 0;

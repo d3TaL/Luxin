@@ -501,7 +501,7 @@ int main(int argc, char** argv) {
     REQUIRE(golden.find("0\tbigmap_local\tfound\tspace\tref\t") != std::string::npos);
     REQUIRE(golden.find("0\tbigmap_local_drift\tfound\tspace\tref\t") != std::string::npos);
     REQUIRE(golden.find("1\tminimap_global_1\tpending\tglobal\t0\t") != std::string::npos);
-    REQUIRE(golden.find("1\tminimap_global_2\tfound\tglobal\t1\tspace\t") != std::string::npos);
+    REQUIRE(golden.find("1\tminimap_global_2\tfound\tlocal\t1\tspace\t") != std::string::npos);
     REQUIRE(golden.find("1\tminimap_local\ttrack\tlocal\t1\tspace\t") != std::string::npos);
 
     // 2. Strict bit-exact --compare via --frames

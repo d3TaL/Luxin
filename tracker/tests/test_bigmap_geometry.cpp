@@ -615,11 +615,11 @@ int main() {
         cv::circle(mm_ring, cv::Point(90, 90), 14, cv::Scalar(0), -1);
         MinimapCrop mm = MinimapCrop::fromGrayCrop(mm_crop_gray, mm_ring, 90.0, 90.0, 1.0);
         auto s1 = mm_tracker.update(mm, 0.0);
-        REQUIRE(!s1.has_position && s1.position_mode == "pending");
+        REQUIRE(!s1.has_position && s1.position_mode == "pending" && s1.search_mode == "global");
         REQUIRE(s1.query_features > 0 && s1.ref_features_checked >= 6 && s1.chunks_checked == 1 && s1.layers_checked == 1);
         REQUIRE(s1.features_ms >= 0.0 && s1.match_ms >= 0.0);
         auto s2 = mm_tracker.update(mm, 0.5);
-        REQUIRE(s2.has_position && s2.position_mode == "found");
+        REQUIRE(s2.has_position && s2.position_mode == "found" && s2.search_mode == "local");
         REQUIRE(s2.query_features > 0 && s2.ref_features_checked >= 6 && s2.chunks_checked == 1 && s2.layers_checked == 1);
         // ref center (390, 390) -> Kongying (1000 + 390*2, -400 + 390*2) = (1780, 380)
         REQUIRE(std::abs(s2.position.x - 1780.0) < 3.0);
@@ -628,6 +628,32 @@ int main() {
         REQUIRE(s3.has_position && s3.position_mode == "track" && s3.search_mode == "local");
         REQUIRE(s3.query_features > 0 && s3.ref_features_checked >= 6 && s3.chunks_checked == 1 && s3.layers_checked == 1);
         REQUIRE(s3.overlayReady());
+
+        // Soft hint survives reset() on same location: pending(local) -> found(local), no global scan.
+        mm_tracker.reset();
+        auto sr1 = mm_tracker.update(mm, 10.0);
+        REQUIRE(!sr1.has_position && sr1.position_mode == "pending" && sr1.search_mode == "local");
+        auto sr2 = mm_tracker.update(mm, 10.5);
+        REQUIRE(sr2.has_position && sr2.position_mode == "found" && sr2.search_mode == "local");
+        REQUIRE(std::abs(sr2.position.x - 1780.0) < 3.0);
+        REQUIRE(std::abs(sr2.position.y - 380.0) < 3.0);
+
+        // Soft hint after reset() + teleport to distant location: local_fallback -> pending -> found(local).
+        cv::Mat tp_crop_gray = reference(cv::Rect(760, 440, 180, 180)).clone();
+        MinimapCrop mm_tp = MinimapCrop::fromGrayCrop(tp_crop_gray, mm_ring, 90.0, 90.0, 1.0);
+        mm_tracker.reset();
+        auto tp1 = mm_tracker.update(mm_tp, 20.0);
+        REQUIRE(!tp1.has_position && tp1.position_mode == "pending" && tp1.search_mode == "local_fallback");
+        auto tp2 = mm_tracker.update(mm_tp, 20.5);
+        REQUIRE(tp2.has_position && tp2.position_mode == "found" && tp2.search_mode == "local");
+        // ref center (850, 530) -> Kongying (1000 + 850*2, -400 + 530*2) = (2700, 660)
+        REQUIRE(std::abs(tp2.position.x - 2700.0) < 3.0);
+        REQUIRE(std::abs(tp2.position.y - 660.0) < 3.0);
+
+        // Soft hint expires after > 120s: goes directly to global search.
+        mm_tracker.reset();
+        auto exp1 = mm_tracker.update(mm_tp, 150.0);
+        REQUIRE(!exp1.has_position && exp1.position_mode == "pending" && exp1.search_mode == "global");
 
         fs::remove_all(tmp_dir);
     }

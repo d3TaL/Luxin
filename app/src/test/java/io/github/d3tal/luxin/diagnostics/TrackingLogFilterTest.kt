@@ -51,6 +51,9 @@ class TrackingLogFilterTest {
         val minimapPending = "BigMap stage=minimap frame=3120x1440 mode=pending searchMode=global inliers=0 nativeMs=131.4 " +
             "featuresMs=24.0 matchMs=105.1 keypoints=160 refFeatures=71576 chunks=25 layers=15"
         assertTrue(TrackingLogFilter.sanitize(native(minimapPending), pid)!!.endsWith(minimapPending))
+        val minimapFallback = "BigMap stage=minimap frame=3120x1440 mode=pending searchMode=local_fallback inliers=0 nativeMs=145.2 " +
+            "featuresMs=24.0 matchMs=118.4 keypoints=160 refFeatures=72188 chunks=27 layers=16"
+        assertTrue(TrackingLogFilter.sanitize(native(minimapFallback), pid)!!.endsWith(minimapFallback))
         val unsafeMinimap = TrackingLogFilter.sanitize(native("BigMap stage=minimap mode=track refFeatures=secret space=twt702 layer=ug1 path=/data/a.bin"), pid)!!
         assertFalse(unsafeMinimap.contains("refFeatures=") || unsafeMinimap.contains("space=") || unsafeMinimap.contains("layer=") || unsafeMinimap.contains("path="))
     }

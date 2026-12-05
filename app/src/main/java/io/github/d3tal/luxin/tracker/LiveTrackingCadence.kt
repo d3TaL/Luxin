@@ -18,6 +18,16 @@ object LiveTrackingCadence {
         return (period - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1L)
     }
 
+    fun minimapDelayMs(elapsedMs: Long, consecutiveRejects: Int): Long {
+        val period = when {
+            consecutiveRejects < 3 -> DEFAULT_PERIOD_MS
+            consecutiveRejects <= 4 -> 1000L
+            consecutiveRejects <= 7 -> 2000L
+            else -> 4000L
+        }
+        return (period - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1L)
+    }
+
     fun motionDelayMs(elapsedMs: Long): Long {
         return (MOTION_BIG_MAP_PERIOD_MS - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(1L)
     }

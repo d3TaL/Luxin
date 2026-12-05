@@ -731,12 +731,14 @@ class CaptureService : Service() {
                 var lastGate = -1L
                 var lastBegin = -1L
                 var idleMs = 0L
+                var minimapRejectStreak = 0
                 suspend fun stopProducer() {
                     producer?.cancelAndJoin(); producer = null
                     motionSlot?.close(); motionSlot = null
                 }
                 suspend fun waiting(message: String, width: Int = 0, height: Int = 0, screenMode: String = "unknown",
                                     reason: String) {
+                    minimapRejectStreak = 0
                     Log.d(TAG, "BigMap waiting=$reason epoch=$epoch gen=$lastGeneration rev=${workerRevision.revision} " +
                         "lastTsNs=$lastTimestamp screen=$screenMode " +
                         "resetBigMap=${screenMode != "big_map" && screenMode != "big_map_pending"} resetAll=${!paused}")
@@ -760,6 +762,7 @@ class CaptureService : Service() {
                     if (workerRevision.revision != frameRevision) stopProducer()
                     workerRevision.observe(frameRevision, bigMapModeSelection) {
                         lastGate = -1L
+                        minimapRejectStreak = 0
                         Log.d(TAG, "BigMap reset=revision epoch=$epoch old=${workerRevision.revision} new=$frameRevision")
                         engine.reset()
                         bigMap.reset()
@@ -852,6 +855,7 @@ class CaptureService : Service() {
                         if (lastGeneration != frame.generation) {
                             Log.d(TAG, "BigMap reset=generation epoch=$epoch old=$lastGeneration new=${frame.generation} " +
                                 "tsNs=${frame.timestampNs} rev=$frameRevision")
+                            minimapRejectStreak = 0
                             engine.reset()
                             bigMap.reset()
                             bigMapRate.reset()
@@ -880,6 +884,7 @@ class CaptureService : Service() {
                             continue
                         }
                         if (screenMode == "big_map" || screenMode == "big_map_pending") {
+                            minimapRejectStreak = 0
                             if (screenMode == "big_map_pending") {
                                 bigMapRate.reset()
                                 waiting("Подтверждение большой карты", frame.width, frame.height, screenMode, reason = "ui_pending")
@@ -1002,6 +1007,11 @@ class CaptureService : Service() {
                             continue
                         }
                         val decoded = TrackingFrameDecoder.decode(raw, pack.manifest.mode == "position_only")
+                        if (decoded.position == null && decoded.positionMode == "rejected") {
+                            minimapRejectStreak++
+                        } else {
+                            minimapRejectStreak = 0
+                        }
                         val fps = if (previousProcessMs > 0 && loopStart > previousProcessMs)
                             1000.0 / (loopStart - previousProcessMs) else null
                         previousProcessMs = loopStart
@@ -1024,7 +1034,7 @@ class CaptureService : Service() {
                     } finally {
                         if (holder.isInitialized()) bitmap.recycle()
                     }
-                    delay(LiveTrackingCadence.delayMs("minimap", SystemClock.elapsedRealtime() - loopStart))
+                    delay(LiveTrackingCadence.minimapDelayMs(SystemClock.elapsedRealtime() - loopStart, minimapRejectStreak))
                     } finally { frame.close() }
                 }
             } catch (e: CancellationException) {

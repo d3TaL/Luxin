@@ -2516,6 +2516,12 @@ void MinimapTrackerV2::reset() {
 TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timestamp_s) {
     const double dt = has_last_t_ ? (timestamp_s - last_t_) : 0.0;
     if (dt > 2.0) has_hint_ = false;
+    if (has_soft_hint_) {
+        const double soft_age = timestamp_s - soft_hint_t_;
+        if (soft_age < 0.0 || soft_age > 120.0) {
+            has_soft_hint_ = false;
+        }
+    }
 
     const auto t0 = PackClock::now();
     const int up = (mm.gray.rows >= 256 && mm.gray.cols >= 256) ? 1 : 2;
@@ -2525,18 +2531,62 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     const auto t_feat = PackClock::now();
 
     const double radius = std::max(30.0, 35.0 * std::max(0.0, dt));
-    const std::string search = has_hint_ ? "local" : "global";
-
+    std::string search = "global";
     std::vector<PositionFix> positions;
     MinimapSearchStats mm_stats;
-    if (pack_) {
-        pack_->findMinimapCandidates(
-            q_pts, q_desc, mm, unit_, has_hint_ ? &hint_ : nullptr, radius, gates_, positions, &mm_stats);
+    PositionFix best;
+    bool has_best = false;
+    std::string mode = "rejected";
+
+    auto runLocalWithFallback = [&](const PositionFix& probe_hint, double probe_radius) {
+        if (pack_) {
+            pack_->findMinimapCandidates(
+                q_pts, q_desc, mm, unit_, &probe_hint, probe_radius, gates_, positions, &mm_stats);
+        }
+        std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+        if (has_best) {
+            search = "local";
+            return;
+        }
+        MinimapSearchStats fb_stats;
+        positions.clear();
+        if (pack_) {
+            pack_->findMinimapCandidates(
+                q_pts, q_desc, mm, unit_, nullptr, radius, gates_, positions, &fb_stats);
+        }
+        mm_stats.ref_features_checked += fb_stats.ref_features_checked;
+        mm_stats.chunks_checked += fb_stats.chunks_checked;
+        mm_stats.layers_checked += fb_stats.layers_checked;
+        std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+        search = "local_fallback";
+    };
+
+    const double pending_elapsed = has_pending_ ? (timestamp_s - pending_t_) : -1.0;
+    if (has_hint_) {
+        search = "local";
+        if (pack_) {
+            pack_->findMinimapCandidates(
+                q_pts, q_desc, mm, unit_, &hint_, radius, gates_, positions, &mm_stats);
+        }
+        std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+    } else if (has_pending_ && pending_elapsed > 0.0 && pending_elapsed <= 2.0) {
+        const double pending_radius = std::max(30.0, 35.0 * pending_elapsed + 2.0);
+        runLocalWithFallback(pending_, pending_radius);
+    } else if (!has_pending_ && has_soft_hint_) {
+        // Consume soft hint once: probe locally around pre-pause pose, fall back to global if moved/teleported.
+        const PositionFix probe_hint = soft_hint_;
+        has_soft_hint_ = false;
+        runLocalWithFallback(probe_hint, 60.0);
+    } else {
+        search = "global";
+        if (pack_) {
+            pack_->findMinimapCandidates(
+                q_pts, q_desc, mm, unit_, nullptr, radius, gates_, positions, &mm_stats);
+        }
+        std::tie(has_best, mode) = choosePosition(positions, gates_, best);
     }
     const auto t_match = PackClock::now();
 
-    PositionFix best;
-    auto [has_best, mode] = choosePosition(positions, gates_, best);
     TrackingStepResult out;
     out.search_mode = search;
     out.candidates = positions;
@@ -2582,6 +2632,9 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     hint_ = best;
     has_last_t_ = true;
     last_t_ = timestamp_s;
+    has_soft_hint_ = true;
+    soft_hint_ = best;
+    soft_hint_t_ = timestamp_s;
     has_pending_ = false;
     failures_ = 0;
 

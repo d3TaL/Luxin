@@ -53,6 +53,33 @@ class LiveTrackingCadenceTest {
     }
 
     @Test
+    fun minimapDelayMsBacksOffOnConsecutiveRejectsAndRespectsElapsed() {
+        // < 3 rejects -> 500ms period
+        assertEquals(500L, LiveTrackingCadence.minimapDelayMs(0L, -1))
+        assertEquals(500L, LiveTrackingCadence.minimapDelayMs(0L, 0))
+        assertEquals(500L, LiveTrackingCadence.minimapDelayMs(0L, 1))
+        assertEquals(500L, LiveTrackingCadence.minimapDelayMs(0L, 2))
+        assertEquals(350L, LiveTrackingCadence.minimapDelayMs(150L, 2))
+        assertEquals(1L, LiveTrackingCadence.minimapDelayMs(500L, 2))
+        assertEquals(500L, LiveTrackingCadence.minimapDelayMs(-25L, 0))
+
+        // 3..4 rejects -> 1000ms period
+        assertEquals(1000L, LiveTrackingCadence.minimapDelayMs(0L, 3))
+        assertEquals(750L, LiveTrackingCadence.minimapDelayMs(250L, 4))
+        assertEquals(1L, LiveTrackingCadence.minimapDelayMs(1200L, 4))
+
+        // 5..7 rejects -> 2000ms period
+        assertEquals(2000L, LiveTrackingCadence.minimapDelayMs(0L, 5))
+        assertEquals(1500L, LiveTrackingCadence.minimapDelayMs(500L, 6))
+        assertEquals(1L, LiveTrackingCadence.minimapDelayMs(2000L, 7))
+
+        // >= 8 rejects -> 4000ms period
+        assertEquals(4000L, LiveTrackingCadence.minimapDelayMs(0L, 8))
+        assertEquals(3600L, LiveTrackingCadence.minimapDelayMs(400L, 12))
+        assertEquals(1L, LiveTrackingCadence.minimapDelayMs(4500L, 100))
+    }
+
+    @Test
     fun keepBigMapAnchorAcceptsFreshAnchorForBigMapAndPending() {
         val anchorNs = 5_000_000_000L
         // Immediate poll at same timestamp

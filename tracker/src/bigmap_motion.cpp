@@ -497,8 +497,9 @@ Pose changeUnits(Pose p, double x, double y) {
 constexpr int64_t ms = 1000000;
 constexpr int64_t kBridge = 600 * ms, kHistory = 5000 * ms, kRetain = kHistory;
 constexpr int kFailures = 8, kLocalFailuresToLost = 3;
-constexpr int64_t kRefresh = 2000 * ms, kRetry = 1500 * ms, kIndependent = 1000 * ms;
+constexpr int64_t kRefresh = 2000 * ms, kCalmRefresh = 4000 * ms, kRetry = 1500 * ms, kIndependent = 1000 * ms;
 constexpr double kSlow = 1, kPathBudget = 2400, kZoomBudget = 3;
+constexpr double kCalmJump = 2.0, kCalmPath = 200.0, kCalmZoom = 0.15;
 constexpr double kSmall = 15, kLarge = 120, kScaleJump = .05, kAgree = 20, kTau = .15;
 constexpr double kAlpha = .6, kBeta = .2;
 struct Sample {
@@ -526,7 +527,7 @@ struct Epoch {
     Masks masks;
     Pose chain = Pose::eye(), previous = Pose::eye();
     int64_t good_ts = -1, previous_dt = 0, request_ts = -1, abs_ts = -1;
-    int failures = 0, blend_frames = 0, fallback_streak = 0, local_failures = 0;
+    int failures = 0, blend_frames = 0, fallback_streak = 0, local_failures = 0, calm_abs_streak = 0;
     bool urgent = false;
     bool budget_was_exceeded = false;
     double path = 0, zoom = 0, abs_path = 0, abs_zoom = 0;
@@ -684,12 +685,17 @@ struct BigMapMotionSession::State {
         if (worker.valid() || (refs.empty() && (!pack_v2 || !pack_v2->isValid())))
             return;
         const bool slow = out.step.ok && maxTravel(out.step.work, gray.size()) <= kSlow;
+        if (e.failures > 0 || e.local_failures > 0 || e.fallback_streak > 0 ||
+            (e.path - e.abs_path) > kCalmPath || (e.zoom - e.abs_zoom) > kCalmZoom) {
+            e.calm_abs_streak = 0;
+        }
+        const int64_t refresh_period = (e.calm_abs_streak >= 2) ? kCalmRefresh : kRefresh;
         const int64_t age = ts - e.request_ts;
         if (!e.urgent && e.request_ts >= 0) {
             if (!e.applied || e.failures || e.overBudget()) {
                 if (age < kRetry)
                     return;
-            } else if (age < kRefresh || !slow)
+            } else if (age < refresh_period || !slow)
                 return;
         }
         e.request_ts = ts;
@@ -893,10 +899,22 @@ struct BigMapMotionSession::State {
             out.absolute = "search_failed";
             out.abs_reason = "search_failed";
         }
+        const bool calm_update = adopted &&
+            std::string(out.abs_reason) == "continuous" &&
+            std::string(out.absolute) == "blend_small" &&
+            out.jump_3120 < kCalmJump &&
+            e.local_failures == 0 && e.failures == 0 && e.fallback_streak == 0 &&
+            (!ws || ws->reg.local_succeeded);
+        if (calm_update) {
+            e.calm_abs_streak = std::min(e.calm_abs_streak + 1, 2);
+        } else if (snap && snap->epoch == epoch) {
+            e.calm_abs_streak = 0;
+        }
         if (local_attempted) {
             if (local_succeeded || adopted) {
                 e.local_failures = 0;
             } else if (snap && snap->epoch == epoch && e.applied) {
+                e.calm_abs_streak = 0;
                 ++e.local_failures;
                 if (e.local_failures >= kLocalFailuresToLost) {
                     out.lost = true;
@@ -962,6 +980,8 @@ struct BigMapMotionSession::State {
                     previous_gray = e.good;
                 advance(gray, ts, out.step, now_pyr);
                 e.fallback_streak = out.step.fallback_ok ? e.fallback_streak + 1 : 0;
+                if (e.fallback_streak > 0 || (e.path - e.abs_path) > kCalmPath || (e.zoom - e.abs_zoom) > kCalmZoom)
+                    e.calm_abs_streak = 0;
                 if (e.fallback_streak == 3) e.urgent = true;
                 if (!validSimilarity(e.chain)) {
                     invalidate(false);
@@ -972,6 +992,7 @@ struct BigMapMotionSession::State {
             } else {
                 if (first_failure < 0) first_failure = ts;
                 e.fallback_streak = 0;
+                e.calm_abs_streak = 0;
                 ++e.failures;
                 if (gap > kBridge || e.failures >= kFailures) {
                     out.lost = true;

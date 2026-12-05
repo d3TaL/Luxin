@@ -204,6 +204,9 @@ private:
     PositionFix hint_;
     bool has_last_t_ = false;
     double last_t_ = 0.0;
+    bool has_soft_hint_ = false;
+    PositionFix soft_hint_;
+    double soft_hint_t_ = 0.0;
     bool has_pending_ = false;
     PositionFix pending_;
     double pending_t_ = 0.0;
