@@ -1092,7 +1092,10 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
             if (model->space() != hint_.space) {
                 continue;
             }
-            const double pad = radius + 200.0;
+            const double mm_pad = (hint_.scale > 1e-6)
+                ? std::clamp(0.8 * std::max(mm.gray.cols, mm.gray.rows) / hint_.scale, 200.0, 600.0)
+                : 450.0;
+            const double pad = radius + mm_pad;
             const double mx0 = model->originX() - pad;
             const double my0 = model->originY() - pad;
             const double mx1 = model->originX() + model->gray().cols * model->unitsPerPx() + pad;
@@ -1107,7 +1110,7 @@ TrackingStepResult SplitTracker::update(const MinimapCrop& mm, double timestamp_
         // FramePixels threshold (4.0 * unit_ = 3.0 mm_px @ 1440p) stays invariant to reference upp.
         if (model->registerQuery(
                 query_points, query_descriptors, mm, unit_, hint_ptr, radius, reg,
-                0.8, 3.4, ReferenceFeatureSpace::StandardSift,
+                0.4, 3.8, ReferenceFeatureSpace::StandardSift,
                 RansacErrorSpace::FramePixels, 4.0)) {
             PositionFix fix;
             if (positionFromRegistration(*model, reg, mm, gates_, fix)) {

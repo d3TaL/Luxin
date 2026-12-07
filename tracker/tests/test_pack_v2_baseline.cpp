@@ -1049,6 +1049,29 @@ int testMmIvfSurfaceFloorAndLocalFilter(const fs::path& tmp_dir, const cv::Mat& 
     const auto bg = pack->registerBigMap(bm_bgr, 1.0, &hint, &st);
     REQUIRE(bg.mode == "found" && bg.reference == "Surface Z12");
     REQUIRE(st.local_attempted && st.local_succeeded && st.local_refs_checked == 1);
+
+    // 3. Dense-unit dimension minimap (simulating Temple of Space kzsd2 where rel_scale ~= 0.667 < 0.8):
+    //    0.5x downscaled 384x384 ref patch -> 192x192 minimap slot => scale=0.25 px/unit, rel_scale=0.667!
+    {
+        cv::Mat dense_gray(720, 1560, CV_8UC1, cv::Scalar(20));
+        cv::Mat big_patch = reference(cv::Rect(600 - 192, 600 - 192, 384, 384));
+        cv::Mat small_patch;
+        cv::resize(big_patch, small_patch, cv::Size(192, 192), 0.0, 0.0, cv::INTER_AREA);
+        small_patch.copyTo(dense_gray(cv::Rect(cx - half, cy - half, half * 2, half * 2)));
+        cv::Mat dense_bgr;
+        cv::cvtColor(dense_gray, dense_bgr, cv::COLOR_GRAY2BGR);
+        const auto dense_mm = luxin::MinimapCrop::fromBgrFrame(dense_bgr, spec);
+
+        luxin::MinimapTrackerV2 dense_tr(pack, 0.75 * 720.0 / 1440.0);
+        const auto dp1 = dense_tr.update(dense_mm, 1.0);
+        REQUIRE(dp1.position_mode == "pending" && dp1.search_mode == "global");
+        const auto df1 = dense_tr.update(dense_mm, 1.5);
+        REQUIRE(df1.has_position && df1.position_mode == "found" && df1.search_mode == "local");
+        REQUIRE(std::abs(df1.position.x - 1200.0) < 4.0 && std::abs(df1.position.y - 1200.0) < 4.0);
+        REQUIRE(df1.position.scale / (0.75 * 720.0 / 1440.0) < 0.75);
+        const auto df2 = dense_tr.update(dense_mm, 2.0);
+        REQUIRE(df2.has_position && df2.position_mode == "track" && df2.layer.mode == "known");
+    }
     return 0;
 }
 

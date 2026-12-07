@@ -195,8 +195,8 @@ public:
         const PositionFix* hint,
         double radius,
         Registration& out_reg,
-        double min_scale_ratio = 0.8,
-        double max_scale_ratio = 3.4,
+        double min_scale_ratio = 0.4,
+        double max_scale_ratio = 3.8,
         ReferenceFeatureSpace feature_space = ReferenceFeatureSpace::StandardSift,
         RansacErrorSpace ransac_space = RansacErrorSpace::ReferenceMapUnits,
         double ransac_reproj_px_1440 = 3.0

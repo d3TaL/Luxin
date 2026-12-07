@@ -2488,7 +2488,7 @@ void PackV2::findMinimapCandidates(
             double w_y = 0.0;
         };
 
-        constexpr double kCellUnits = 256.0;
+        constexpr double kCellUnits = 320.0;
         std::unordered_map<VoteKey, VoteAccum, VoteKeyHash> vote_bins;
         vote_bins.reserve(static_cast<size_t>(n_vq) * kMmIvfTopK * 2);
         for (int qi = 0; qi < n_vq; ++qi) {
@@ -2538,7 +2538,7 @@ void PackV2::findMinimapCandidates(
         };
         std::vector<SpatialPeak> peaks;
         constexpr size_t kMaxPeaks = 6;
-        constexpr double kNmsDist = 380.0;
+        constexpr double kNmsDist = 420.0;
         for (const auto& [k, acc] : sorted_bins) {
             if (peaks.size() >= kMaxPeaks || acc.w <= 0.0) break;
             const double px = acc.w_x / acc.w;
@@ -2567,7 +2567,7 @@ void PackV2::findMinimapCandidates(
                 MinimapSearchStats peak_stats;
                 findMinimapCandidates(
                     query_points, query_descriptors_f32, mm, unit_scale,
-                    &peak_hint, 350.0, gates, peak_pos, &peak_stats);
+                    &peak_hint, 450.0, gates, peak_pos, &peak_stats);
                 if (stats) {
                     stats->ref_features_checked += peak_stats.ref_features_checked;
                     stats->chunks_checked += peak_stats.chunks_checked;
@@ -2656,7 +2656,12 @@ void PackV2::findMinimapCandidates(
     std::vector<std::shared_ptr<const MappedChunk>> pinned;
     std::map<GroupKey, GroupFeatures> per_group;
 
-    const double pad = hint ? (radius + 200.0) : 0.0;
+    // Scale-aware spatial feature padding so dense-unit spaces (e.g. Temple of Space kzsd2 where
+    // rel_scale ~0.66 gives a ~355-unit minimap radius) never clip outer minimap features.
+    const double mm_pad = (hint && hint->scale > 1e-6)
+        ? std::clamp(0.8 * std::max(mm.gray.cols, mm.gray.rows) / hint->scale, 200.0, 600.0)
+        : 450.0;
+    const double pad = hint ? (radius + mm_pad) : 0.0;
     for (const auto& cm : impl_->chunks) {
         if (cm.num_mm_features == 0) continue;
         if (hint != nullptr) {
@@ -2755,7 +2760,7 @@ void PackV2::findMinimapCandidates(
         if (!std::isfinite(size) || size < 1e-6) continue;
         const double scale = 1.0 / (size * upp);
         const double rotation = std::atan2(m10, m00) * (180.0 / CV_PI);
-        if (std::abs(rotation) > 2.0 || !(scale / unit_scale >= 0.8 && scale / unit_scale <= 3.4)) {
+        if (std::abs(rotation) > 2.0 || !(scale / unit_scale >= 0.4 && scale / unit_scale <= 3.8)) {
             continue;
         }
 
@@ -3049,7 +3054,14 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     extractMinimapQueryU8(mm, up, q_pts, q_desc);
     const auto t_feat = PackClock::now();
 
-    const double radius = std::max(30.0, 35.0 * std::max(0.0, dt));
+    auto speedForScale = [&](double s) -> double {
+        return (s > 1e-6) ? std::clamp(35.0 * (unit_ / s), 35.0, 90.0) : 55.0;
+    };
+    const double track_speed = has_hint_ ? speedForScale(hint_.scale) : 35.0;
+    const double min_track_radius = (has_hint_ && hint_.scale > 1e-6)
+        ? std::clamp(30.0 * (unit_ / hint_.scale), 30.0, 75.0)
+        : 30.0;
+    const double radius = std::max(min_track_radius, track_speed * std::max(0.0, dt));
     std::string search = "global";
     std::vector<PositionFix> positions;
     MinimapSearchStats mm_stats;
@@ -3093,7 +3105,14 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
         }
         std::tie(has_best, mode) = choosePosition(positions, gates_, best);
     } else if (has_pending_ && pending_elapsed > 0.0 && pending_elapsed <= 3.0) {
-        const double pending_radius = std::min(120.0, std::max(30.0, 35.0 * pending_elapsed + 2.0));
+        const double p_speed = speedForScale(pending_.scale);
+        const double p_min_r = (pending_.scale > 1e-6)
+            ? std::clamp(30.0 * (unit_ / pending_.scale), 30.0, 75.0)
+            : 30.0;
+        const double p_max_r = (pending_.scale > 1e-6)
+            ? std::clamp(120.0 * (unit_ / pending_.scale), 120.0, 260.0)
+            : 180.0;
+        const double pending_radius = std::min(p_max_r, std::max(p_min_r, p_speed * pending_elapsed + 2.0));
         runLocalWithFallback(pending_, pending_radius);
     } else if (!has_pending_ && (has_soft_hint_ || has_bigmap_hint_) && low_texture_frame) {
         // Blank/loading frame (dark or bright/white): skip matching and preserve hints for gameplay resume.
@@ -3112,8 +3131,11 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
         const double probe_bm_radius = bigmap_hint_radius_;
 
         if (try_soft && pack_) {
+            const double soft_r = (probe_soft.scale > 1e-6)
+                ? std::clamp(60.0 * (unit_ / probe_soft.scale), 60.0, 140.0)
+                : 60.0;
             pack_->findMinimapCandidates(
-                q_pts, q_desc, mm, unit_, &probe_soft, 60.0, gates_, positions, &mm_stats);
+                q_pts, q_desc, mm, unit_, &probe_soft, soft_r, gates_, positions, &mm_stats);
             std::tie(has_best, mode) = choosePosition(positions, gates_, best);
         }
         if (has_best) {
@@ -3200,8 +3222,12 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     bool confirmed = false;
     if (has_pending_) {
         const double elapsed = timestamp_s - pending_t_;
+        const double p_speed = speedForScale(pending_.scale);
+        const double p_max_r = (pending_.scale > 1e-6)
+            ? std::clamp(120.0 * (unit_ / pending_.scale), 120.0, 260.0)
+            : 180.0;
         confirmed = (best.space == pending_.space) && (elapsed > 0.0 && elapsed <= 3.0) &&
-            (std::hypot(best.x - pending_.x, best.y - pending_.y) <= std::min(120.0, 35.0 * elapsed + 2.0));
+            (std::hypot(best.x - pending_.x, best.y - pending_.y) <= std::min(p_max_r, p_speed * elapsed + 2.0));
     }
     if (!(continuous || confirmed)) {
         has_pending_ = true;
