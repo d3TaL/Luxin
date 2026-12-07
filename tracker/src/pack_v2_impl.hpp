@@ -2536,7 +2536,27 @@ LayerDecision PackV2::classifyMinimapLayer(
                     best_surface_margin = margin;
                 }
             } else {
-                available.push_back(&lm);
+                const double tx_f = (fix.x - mx0) / (lm.info.width * lm.info.units_per_px) * lm.thumb_w;
+                const double ty_f = (fix.y - my0) / (lm.info.height * lm.info.units_per_px) * lm.thumb_h;
+                const int tx = static_cast<int>(std::floor(tx_f));
+                const int ty = static_cast<int>(std::floor(ty_f));
+                const cv::Mat act = lm.thumbActiveMat();
+                bool on_active = false;
+                for (int dy = -1; dy <= 1 && !on_active; ++dy) {
+                    const int py = ty + dy;
+                    if (py < 0 || py >= act.rows) continue;
+                    const uchar* row = act.ptr<uchar>(py);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int px = tx + dx;
+                        if (px >= 0 && px < act.cols && row[px] > 127) {
+                            on_active = true;
+                            break;
+                        }
+                    }
+                }
+                if (on_active) {
+                    available.push_back(&lm);
+                }
             }
         }
     }

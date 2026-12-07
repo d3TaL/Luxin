@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
 /** No Android APIs: archive policy and failed-import cleanup can be tested on a plain JVM. */
 internal object ReferencePackZip {
     // Also bound the SAF copy itself, including ZIP metadata/compression overhead.
-    private const val MAX_ARCHIVE_BYTES = 128L * 1024 * 1024
+    private const val MAX_ARCHIVE_BYTES = ReferencePackRules.MAX_BYTES + 16L * 1024 * 1024
     private val versionName = Regex("version[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
     fun safeDirectoryName(name: String): Boolean = versionName.matches(name)
