@@ -128,6 +128,12 @@ class TrackingLogFilterTest {
         assertTrue(filtered.contains("layerConfirmed=false"))
         assertTrue(filtered.contains("mode=big_map") && filtered.contains("phase=tracking"))
         assertFalse(filtered.contains("layer_700") || filtered.contains("private") || filtered.contains("account"))
+
+        val confirmed = TrackingLogFilter.sanitize(capture("BigMapV2 layer=LayerDecision(layerId=ARAUMI_RUIN_UG1, " +
+            "isSurface=false, mode=layer, reason=confirmed, confirmed=true, layerName=Secret Floor) " +
+            "mode=big_map phase=tracking version=2"), pid)!!
+        assertTrue(confirmed.contains("layerConfirmed=true"))
+        assertFalse(confirmed.contains("ARAUMI") || confirmed.contains("Secret"))
     }
 
     @Test

@@ -296,6 +296,15 @@ static jstring motionUpdate(
             for(int i=0;i<6;++i) {if(i)out<<',';out<<g.matrix.at<double>(i/3,i%3);}
             out<<"],\"velocity\":{\"dlogs_per_s\":"<<stats.velocity[0]<<",\"dtx_per_s\":"<<stats.velocity[1]<<",\"dty_per_s\":"<<stats.velocity[2]<<"}";
             if(stats.clip_right_px>0) out<<",\"clipRightPx\":"<<stats.clip_right_px;
+            if (result.phase == "tracking" && !stats.content_layer.mode.empty()) {
+                out<<",\"contentLayer\":{\"mode\":"<<jsonString(stats.content_layer.mode)
+                   <<",\"layerId\":"<<(stats.content_layer.layer_id.empty() ? "null" : jsonString(stats.content_layer.layer_id))
+                   <<",\"layerName\":"<<(stats.content_layer.layer_name.empty() ? "null" : jsonString(stats.content_layer.layer_name))
+                   <<",\"isSurface\":"<<(stats.content_layer.is_surface ? "true" : "false")
+                   <<",\"confirmed\":"<<(stats.content_layer_confirmed ? "true" : "false")
+                   <<",\"score\":"<<stats.content_layer.score
+                   <<",\"margin\":"<<stats.content_layer.margin<<'}';
+            }
             if(debug_points) {
                 out<<",\"framePoints\":["; bool first=true;
                 for(auto p:result.follow.debug_points) {

@@ -144,6 +144,16 @@ struct MinimapSearchStats {
     int layers_checked = 0;
 };
 
+struct BigMapLayerClassification {
+    std::string mode = "unknown";   // "surface" | "layer" | "unknown"
+    std::string layer_id;           // Kongying layer id (empty when surface/unknown)
+    std::string layer_name;         // Localized layer name (empty when surface/unknown)
+    bool is_surface = false;
+    double score = 0.0;
+    double margin = 0.0;
+    std::string reason;
+};
+
 /**
  * Memory-mapped offline Pack v2: zero PNG-SIFT on device.
  * - Global big-map search: PCA-64 + int8 IVF -> top-k -> 1-pt Hough -> top-5 spatial-chunk verification.
@@ -193,6 +203,15 @@ public:
         const PositionFix& fix,
         const SplitGates& gates,
         bool prefer_surface_from_match = false
+    ) const;
+
+    // Content-based floor classification for a tracked BigMap frame using active_mask & thumbnails.
+    // frame_gray may be full-res or downscaled (e.g. 360p); orig_frame_size matches geom.matrix.
+    BigMapLayerClassification classifyBigMapLayer(
+        const cv::Mat& frame_gray,
+        const cv::Size& orig_frame_size,
+        const BigMapGeometry& geom,
+        int clip_right_px = 0
     ) const;
 
 private:

@@ -932,13 +932,14 @@ class CaptureService : Service() {
                                     waiting("Привязка устарела; ожидаю обновление", frame.width, frame.height,
                                         screenMode = "big_map", reason = "generation_or_age_after_native")
                                 } else {
-                                    // Определение этажа grande карты (консервативная эвристика по колонке кнопок).
-                                     val layerDecision = if (!pipeline) BigMapLayerDetector.detectLayer(bitmap) else
-                                         BigMapLayerDetector.detectLayer(frame.width,frame.height) { x,y ->
-                                             val i=y*frame.stride+x*4
-                                             (0xff shl 24) or ((frame.bytes[i].toInt() and 255) shl 16) or
-                                                 ((frame.bytes[i+1].toInt() and 255) shl 8) or (frame.bytes[i+2].toInt() and 255)
-                                         }
+                                    // Определение этажа большой карты: сигнал UI игры + подтверждение по содержимому из C++.
+                                    val uiLayer = if (!pipeline) BigMapLayerDetector.detectLayer(bitmap) else
+                                        BigMapLayerDetector.detectLayer(frame.width, frame.height) { x, y ->
+                                            val i = y * frame.stride + x * 4
+                                            (0xff shl 24) or ((frame.bytes[i].toInt() and 255) shl 16) or
+                                                ((frame.bytes[i + 1].toInt() and 255) shl 8) or (frame.bytes[i + 2].toInt() and 255)
+                                        }
+                                    val layerDecision = BigMapLayerDetector.fuse(uiLayer, decoded.contentLayer)
                                     Log.d(TAG, "BigMapV2 layer=$layerDecision mode=$screenMode phase=${decoded.phase} version=${decoded.version}")
                                     val pubStart = SystemClock.elapsedRealtime()
                                     val candidateState = LiveTrackingState(enabled = true, status = "paused",
@@ -950,6 +951,9 @@ class CaptureService : Service() {
                                             else -> "Открыта большая карта; привязка v2 (${decoded.phase} v${decoded.version})"
                                         },
                                         packTitle = pack.manifest.title, frameWidth = frame.width, frameHeight = frame.height,
+                                        layer = layerDecision.takeIf { it.confirmed }?.layerId,
+                                        layerName = layerDecision.takeIf { it.confirmed }?.layerName,
+                                        layerMode = if (layerDecision.confirmed) "known" else "unknown",
                                         screenMode = screenMode, bigMapGeometry = decoded.geometry,
                                         bigMapGeometryMode = decoded.phase, bigMapLayerDecision = layerDecision,
                                         inliers = decoded.geometry?.inliers ?: 0,

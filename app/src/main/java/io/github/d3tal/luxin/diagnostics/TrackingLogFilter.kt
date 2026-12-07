@@ -88,9 +88,9 @@ internal object TrackingLogFilter {
             }
             if (accepted) "$key=$text" else null
         }.toMutableList()
-        // LayerDecision.toString contains free-form reason text; keep only its boolean signal.
+        // LayerDecision.toString contains free-form reason/layerName text; keep only its boolean signal.
         if (kind == "BigMapV2" && tag == "LuxinCapture" && message.startsWith("BigMapV2 layer=")) {
-            Regex("""\bconfirmed=(true|false)\)""").find(message)?.let {
+            Regex("""\bconfirmed=(true|false)[,)]""").find(message)?.let {
                 fields.add("layerConfirmed=${it.groupValues[1]}")
             }
         }

@@ -1050,6 +1050,18 @@ int testMmIvfSurfaceFloorAndLocalFilter(const fs::path& tmp_dir, const cv::Mat& 
     REQUIRE(bg.mode == "found" && bg.reference == "Surface Z12");
     REQUIRE(st.local_attempted && st.local_succeeded && st.local_refs_checked == 1);
 
+    // 2b. BigMap content floor classification: surface frame -> "surface"; underground cave frame -> "ug_cave_1"
+    {
+        const auto cls_surf = pack->classifyBigMapLayer(bm_gray, bm_gray.size(), bg, 0);
+        REQUIRE(cls_surf.mode == "surface" && cls_surf.is_surface);
+
+        cv::Mat cave_frame;
+        cv::warpAffine(cave, cave_frame, tf, cv::Size(1560, 720));
+        const auto cls_cave = pack->classifyBigMapLayer(cave_frame, cave_frame.size(), bg, 0);
+        REQUIRE(cls_cave.mode == "layer" && !cls_cave.is_surface && cls_cave.layer_id == "ug_cave_1");
+        REQUIRE(cls_cave.layer_name == "Underground Cave");
+    }
+
     // 3. Dense-unit dimension minimap (simulating Temple of Space kzsd2 where rel_scale ~= 0.667 < 0.8):
     //    0.5x downscaled 384x384 ref patch -> 192x192 minimap slot => scale=0.25 px/unit, rel_scale=0.667!
     {

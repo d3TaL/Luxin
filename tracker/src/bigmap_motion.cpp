@@ -624,10 +624,30 @@ struct BigMapMotionSession::State {
     std::future<BigMapGeometry> worker;
     bool debug_points = false;
 
+    struct LayerLatchState {
+        bool has_last = false;
+        bool confirmed = false;
+        std::string space;
+        std::string mode;
+        std::string layer_id;
+        BigMapLayerClassification last_cls{};
+        int64_t ts_ns = -1;
+        void reset() {
+            has_last = false;
+            confirmed = false;
+            space.clear();
+            mode.clear();
+            layer_id.clear();
+            last_cls = {};
+            ts_ns = -1;
+        }
+    } layer_latch;
+
     void invalidate(bool new_context = true, bool tracking_loss = false) {
         ++epoch;
         e = {};
         control_base = {};
+        layer_latch.reset();
         for (auto &c : overlay) c.clean = c.strong = 0;
         if (new_context)
             overlay = {};
@@ -1053,11 +1073,15 @@ struct BigMapMotionSession::State {
         out.abs_conflicts = e.conflicts;
         // Right panel sits inside bigMapGeometryMask's excluded strip, so LK/SIFT tracking
         // stays valid while the panel is open; UI clips drawing at out.clip_right_px.
-        if (!out.step.ok || !e.applied || e.overBudget())
+        if (!out.step.ok || !e.applied || e.overBudget()) {
+            layer_latch.reset();
             return r;
+        }
         const Pose current = e.chain * *e.applied;
-        if (!validSimilarity(current))
+        if (!validSimilarity(current)) {
+            layer_latch.reset();
             return r;
+        }
         r.geometry = e.identity;
         r.geometry.matrix = cv::Mat(current).rowRange(0, 2).clone();
         r.geometry.timestamp_seconds = ts * 1e-9;
@@ -1072,6 +1096,41 @@ struct BigMapMotionSession::State {
         if (first_failure >= 0) {
             out.recovery_ms = (ts - first_failure) * 1e-6;
             first_failure = -1;
+        }
+        if (pack_v2 && pack_v2->isValid()) {
+            const bool can_reuse = layer_latch.confirmed &&
+                layer_latch.space == r.geometry.space &&
+                ts > layer_latch.ts_ns &&
+                (ts - layer_latch.ts_ns) < 150000000LL;
+            if (can_reuse) {
+                out.content_layer = layer_latch.last_cls;
+                out.content_layer_confirmed = true;
+            } else {
+                const auto t_lc0 = Clock::now();
+                auto cls = pack_v2->classifyBigMapLayer(gray, e.size, r.geometry, out.clip_right_px);
+                out.layer_classify_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_lc0).count();
+                if (cls.mode == "surface" || (cls.mode == "layer" && !cls.layer_id.empty())) {
+                    const bool confirmed = layer_latch.has_last &&
+                        layer_latch.space == r.geometry.space &&
+                        layer_latch.mode == cls.mode &&
+                        layer_latch.layer_id == cls.layer_id &&
+                        ts > layer_latch.ts_ns &&
+                        (ts - layer_latch.ts_ns) <= 2000000000LL;
+                    layer_latch.has_last = true;
+                    layer_latch.confirmed = confirmed;
+                    layer_latch.space = r.geometry.space;
+                    layer_latch.mode = cls.mode;
+                    layer_latch.layer_id = cls.layer_id;
+                    layer_latch.last_cls = cls;
+                    layer_latch.ts_ns = ts;
+                    out.content_layer = std::move(cls);
+                    out.content_layer_confirmed = confirmed;
+                } else {
+                    layer_latch.reset();
+                    out.content_layer = std::move(cls);
+                    out.content_layer_confirmed = false;
+                }
+            }
         }
         return r;
     }

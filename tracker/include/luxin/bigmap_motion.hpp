@@ -48,6 +48,9 @@ struct BigMapMotionStats {
     unsigned abs_conflicts = 0;
     BigMapRegistrationStats abs_registration{};
     double abs_search_ms = -1;
+    BigMapLayerClassification content_layer{};
+    bool content_layer_confirmed = false;
+    double layer_classify_ms = 0.0;
 };
 
 // Single serialized owner. Workers own their snapshot/refs and never touch session state.

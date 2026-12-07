@@ -137,10 +137,22 @@ data class DecodedBigMapGeometry(
     val geometry: BigMapGeometry?,
     val phase: String = "absolute",
     val version: Int = 1,
-    val timings: MotionTimings? = null
+    val timings: MotionTimings? = null,
+    val contentLayer: NativeContentLayer? = null
 )
 
 @Serializable data class MotionTimings(val lkMs: Double, val ransacMs: Double, val fallbackMs: Double)
+
+@Serializable
+data class NativeContentLayer(
+    val mode: String = "unknown",
+    val layerId: String? = null,
+    val layerName: String? = null,
+    val isSurface: Boolean = false,
+    val confirmed: Boolean = false,
+    val score: Double = 0.0,
+    val margin: Double = 0.0
+)
 
 @Serializable
 private data class NativeBigMapHeader(
@@ -159,7 +171,8 @@ private data class NativeBigMapGeometry(
     val framePoints: List<Double> = emptyList(),
     val velocity: BigMapVelocity? = null,
     val poseTimestampNs: Long? = null,
-    val clipRightPx: Int? = null
+    val clipRightPx: Int? = null,
+    val contentLayer: NativeContentLayer? = null
 ) {
     fun validated(version: Int) = BigMapGeometry(space, reference, matrix, frameWidth, frameHeight,
         timestampSeconds, inliers, matches, errorPx, support, version, if (version == 2) framePoints else emptyList(),
@@ -194,8 +207,10 @@ object BigMapGeometryDecoder {
             if (header.mode != "found" || !confirmed) return DecodedBigMapGeometry(header.mode, null, phase, version,header.timings)
 
             val body = if (version == 1) root else root["v2"] as? JsonObject ?: return rejected(version)
-            val geometry = json.decodeFromJsonElement<NativeBigMapGeometry>(body).validated(version)
-            DecodedBigMapGeometry("found", geometry, phase, version,header.timings)
+            val parsed = json.decodeFromJsonElement<NativeBigMapGeometry>(body)
+            val geometry = parsed.validated(version)
+            val contentLayer = if (version == 2 && phase == "tracking") parsed.contentLayer else null
+            DecodedBigMapGeometry("found", geometry, phase, version, header.timings, contentLayer)
         } catch (_: IllegalArgumentException) {
             rejected(version)
         }

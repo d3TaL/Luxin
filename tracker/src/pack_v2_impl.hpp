@@ -2994,6 +2994,319 @@ LayerDecision PackV2::classifyMinimapLayer(
     return d;
 }
 
+BigMapLayerClassification PackV2::classifyBigMapLayer(
+    const cv::Mat& frame_gray,
+    const cv::Size& orig_frame_size,
+    const BigMapGeometry& geom,
+    int clip_right_px
+) const {
+    BigMapLayerClassification out;
+    if (!isValid() || frame_gray.empty() || frame_gray.type() != CV_8UC1 ||
+        orig_frame_size.width <= 0 || orig_frame_size.height <= 0 ||
+        geom.space.empty() || geom.matrix.empty() ||
+        geom.matrix.rows != 2 || geom.matrix.cols != 3) {
+        out.reason = "invalid input";
+        return out;
+    }
+
+    constexpr int kWorkH = 180;
+    const double ws = static_cast<double>(kWorkH) / static_cast<double>(orig_frame_size.height);
+    const int ww = std::max(1, static_cast<int>(std::lround(orig_frame_size.width * ws)));
+    cv::Mat gray;
+    if (frame_gray.rows == kWorkH && frame_gray.cols == ww) {
+        gray = frame_gray;
+    } else {
+        cv::resize(frame_gray, gray, cv::Size(ww, kWorkH), 0.0, 0.0, cv::INTER_AREA);
+    }
+
+    // Detect right side panel from bright uniform gray (or explicit clip_right_px)
+    bool panel_open = (clip_right_px > 0 && clip_right_px < orig_frame_size.width);
+    if (!panel_open) {
+        const int py0 = static_cast<int>(kWorkH * 0.35);
+        const int py1 = static_cast<int>(kWorkH * 0.75);
+        const int px0 = static_cast<int>(ww * 0.78);
+        const int px1 = static_cast<int>(ww * 0.96);
+        int bright = 0, total = 0;
+        for (int y = py0; y < py1; ++y) {
+            const uchar* row = gray.ptr<uchar>(y);
+            for (int x = px0; x < px1; ++x) {
+                if (row[x] >= 190 && row[x] <= 245) ++bright;
+                ++total;
+            }
+        }
+        if (total > 0 && static_cast<double>(bright) / static_cast<double>(total) > 0.45) {
+            panel_open = true;
+        }
+    }
+
+    int right_cut = static_cast<int>(ww * (panel_open ? 0.63 : 0.87));
+    if (clip_right_px > 0 && clip_right_px < orig_frame_size.width) {
+        right_cut = std::min(right_cut, static_cast<int>(std::floor(clip_right_px * ws)));
+    }
+    const int y_top = static_cast<int>(kWorkH * 0.14);
+    const int y_bot = static_cast<int>(kWorkH * 0.88);
+    const int x_left = static_cast<int>(ww * 0.12);
+
+    cv::Mat valid_px = cv::Mat::zeros(kWorkH, ww, CV_8UC1);
+    for (int y = y_top; y < y_bot; ++y) {
+        const uchar* grow = gray.ptr<uchar>(y);
+        uchar* vrow = valid_px.ptr<uchar>(y);
+        for (int x = x_left; x < right_cut; ++x) {
+            if (grow[x] < 215) vrow[x] = 255;
+        }
+    }
+
+    cv::Mat M_k2w = geom.matrix * ws;
+    cv::Mat M_w2k;
+    cv::invertAffineTransform(M_k2w, M_w2k);
+    if (M_w2k.empty() || !cv::checkRange(M_w2k)) {
+        out.reason = "singular matrix";
+        return out;
+    }
+
+    const double a00 = M_w2k.at<double>(0, 0), a01 = M_w2k.at<double>(0, 1), a02 = M_w2k.at<double>(0, 2);
+    const double a10 = M_w2k.at<double>(1, 0), a11 = M_w2k.at<double>(1, 1), a12 = M_w2k.at<double>(1, 2);
+    double wx0 = std::numeric_limits<double>::infinity();
+    double wy0 = std::numeric_limits<double>::infinity();
+    double wx1 = -std::numeric_limits<double>::infinity();
+    double wy1 = -std::numeric_limits<double>::infinity();
+    const double cx_arr[4] = {0.0, static_cast<double>(ww), 0.0, static_cast<double>(ww)};
+    const double cy_arr[4] = {0.0, 0.0, static_cast<double>(kWorkH), static_cast<double>(kWorkH)};
+    for (int i = 0; i < 4; ++i) {
+        const double wx = a00 * cx_arr[i] + a01 * cy_arr[i] + a02;
+        const double wy = a10 * cx_arr[i] + a11 * cy_arr[i] + a12;
+        wx0 = std::min(wx0, wx); wy0 = std::min(wy0, wy);
+        wx1 = std::max(wx1, wx); wy1 = std::max(wy1, wy);
+    }
+
+    auto buildMt = [&](const LayerMeta& lm) {
+        const double sx = (static_cast<double>(lm.thumb_w) / static_cast<double>(lm.info.width)) / lm.info.units_per_px;
+        const double sy = (static_cast<double>(lm.thumb_h) / static_cast<double>(lm.info.height)) / lm.info.units_per_px;
+        cv::Mat Mt(2, 3, CV_64F);
+        Mt.at<double>(0, 0) = a00 * sx;
+        Mt.at<double>(0, 1) = a01 * sx;
+        Mt.at<double>(0, 2) = (a02 - lm.info.origin_x) * sx;
+        Mt.at<double>(1, 0) = a10 * sy;
+        Mt.at<double>(1, 1) = a11 * sy;
+        Mt.at<double>(1, 2) = (a12 - lm.info.origin_y) * sy;
+        return Mt;
+    };
+
+    // Quick check if any non-surface layer in geom.space overlaps the visible world AABB.
+    std::vector<const LayerMeta*> ug_overlapping;
+    for (const auto& lm : impl_->layers) {
+        if (lm.info.space != geom.space) continue;
+        if (lm.info.id.rfind("surface_", 0) == 0) continue;
+        const double lx0 = lm.info.origin_x;
+        const double ly0 = lm.info.origin_y;
+        const double lx1 = lx0 + lm.info.width * lm.info.units_per_px;
+        const double ly1 = ly0 + lm.info.height * lm.info.units_per_px;
+        if (lx1 < wx0 || lx0 > wx1 || ly1 < wy0 || ly0 > wy1) continue;
+        ug_overlapping.push_back(&lm);
+    }
+    if (ug_overlapping.empty()) {
+        out.mode = "surface";
+        out.is_surface = true;
+        out.score = 1.0;
+        out.margin = 1.0;
+        out.reason = "no overlapping non-surface layers";
+        return out;
+    }
+
+    // Build surface baseline thumbnail composite at 180p
+    cv::Mat surf_gray = cv::Mat::zeros(kWorkH, ww, CV_8UC1);
+    cv::Mat surf_mask = cv::Mat::zeros(kWorkH, ww, CV_8UC1);
+    for (const auto& lm : impl_->layers) {
+        if (lm.info.space != geom.space) continue;
+        if (lm.info.id.rfind("surface_", 0) != 0) continue;
+        if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0) continue;
+        const double lx0 = lm.info.origin_x;
+        const double ly0 = lm.info.origin_y;
+        const double lx1 = lx0 + lm.info.width * lm.info.units_per_px;
+        const double ly1 = ly0 + lm.info.height * lm.info.units_per_px;
+        if (lx1 < wx0 || lx0 > wx1 || ly1 < wy0 || ly0 > wy1) continue;
+        cv::Mat wg, wa;
+        const cv::Mat Mt = buildMt(lm);
+        cv::warpAffine(lm.thumbGrayMat(), wg, Mt, cv::Size(ww, kWorkH), cv::WARP_INVERSE_MAP | cv::INTER_LINEAR);
+        cv::warpAffine(lm.thumbActiveMat(), wa, Mt, cv::Size(ww, kWorkH), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+        for (int y = y_top; y < y_bot; ++y) {
+            const uchar* gr = wg.ptr<uchar>(y);
+            const uchar* ar = wa.ptr<uchar>(y);
+            uchar* sg = surf_gray.ptr<uchar>(y);
+            uchar* sm = surf_mask.ptr<uchar>(y);
+            for (int x = x_left; x < right_cut; ++x) {
+                if (ar[x] > 127 && gr[x] > 5) {
+                    sg[x] = gr[x];
+                    sm[x] = 255;
+                }
+            }
+        }
+    }
+
+    auto evalNccAndErr = [](const std::vector<double>& q, const std::vector<double>& p,
+                            double& out_ncc, double& out_err) {
+        const size_t n = q.size();
+        if (n < 20) {
+            out_ncc = 0.0;
+            out_err = 999.0;
+            return;
+        }
+        double qm = 0.0, pm = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            qm += q[i];
+            pm += p[i];
+        }
+        qm /= static_cast<double>(n);
+        pm /= static_cast<double>(n);
+        double cov = 0.0, vq = 0.0, vp = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            const double dq = q[i] - qm;
+            const double dp = p[i] - pm;
+            cov += dq * dp;
+            vq += dq * dq;
+            vp += dp * dp;
+        }
+        out_ncc = (vq > 1e-3 && vp > 1e-3) ? (cov / std::sqrt(vq * vp)) : 0.0;
+        const double gain = (vp > 1e-3) ? std::clamp(cov / vp, 0.3, 2.5) : 1.0;
+        std::vector<double> diff(n);
+        for (size_t i = 0; i < n; ++i) diff[i] = q[i] - gain * p[i];
+        const double off = medianDouble(diff);
+        std::vector<double> aerr(n);
+        for (size_t i = 0; i < n; ++i) aerr[i] = std::abs(q[i] - (gain * p[i] + off));
+        out_err = medianDouble(std::move(aerr));
+    };
+
+    // Separable MORPH_RECT dilation is O(1) per pixel (~10x faster than MORPH_ELLIPSE) with equivalent border ring.
+    const cv::Mat k_dil = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(15, 15));
+    struct ScoredUg {
+        double score = -1e9;
+        double surf_score = -1e9;
+        double ncc_r = 0.0;
+        double in_ratio = 0.0;
+        const LayerMeta* lm = nullptr;
+    };
+    std::vector<ScoredUg> scored;
+    scored.reserve(ug_overlapping.size());
+
+    std::vector<double> q_vals, p_vals, sq_vals, sp_vals, ratios;
+    for (const auto* lm : ug_overlapping) {
+        const cv::Mat Mt = buildMt(*lm);
+        cv::Mat wa;
+        cv::warpAffine(lm->thumbActiveMat(), wa, Mt, cv::Size(ww, kWorkH), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+        int n_act = 0;
+        for (int y = y_top; y < y_bot; ++y) {
+            const uchar* ar = wa.ptr<uchar>(y);
+            const uchar* vr = valid_px.ptr<uchar>(y);
+            for (int x = x_left; x < right_cut; ++x) {
+                if (ar[x] > 127 && vr[x] > 0) ++n_act;
+            }
+        }
+        if (n_act < 25) continue;
+
+        cv::Mat wg, wc, wa_bin, dil;
+        cv::warpAffine(lm->thumbGrayMat(), wg, Mt, cv::Size(ww, kWorkH), cv::WARP_INVERSE_MAP | cv::INTER_LINEAR);
+        cv::warpAffine(lm->thumbContextMat(), wc, Mt, cv::Size(ww, kWorkH), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+        cv::threshold(wa, wa_bin, 127, 255, cv::THRESH_BINARY);
+        cv::dilate(wa_bin, dil, k_dil);
+
+        int n_ctx_roi = 0;
+        for (int y = y_top; y < y_bot; ++y) {
+            const uchar* ar = wa_bin.ptr<uchar>(y);
+            const uchar* dr = dil.ptr<uchar>(y);
+            const uchar* cr = wc.ptr<uchar>(y);
+            const uchar* vr = valid_px.ptr<uchar>(y);
+            const uchar* gr = wg.ptr<uchar>(y);
+            for (int x = x_left; x < right_cut; ++x) {
+                if (vr[x] > 0 && gr[x] > 0 && (ar[x] > 0 || (dr[x] > 0 && cr[x] > 127))) {
+                    ++n_ctx_roi;
+                }
+            }
+        }
+        const bool expand_single_floor = (n_ctx_roi < static_cast<int>(n_act * 1.3));
+
+        q_vals.clear(); p_vals.clear();
+        sq_vals.clear(); sp_vals.clear();
+        ratios.clear();
+        for (int y = y_top; y < y_bot; ++y) {
+            const uchar* frow = gray.ptr<uchar>(y);
+            const uchar* grow = wg.ptr<uchar>(y);
+            const uchar* arow = wa_bin.ptr<uchar>(y);
+            const uchar* drow = dil.ptr<uchar>(y);
+            const uchar* crow = wc.ptr<uchar>(y);
+            const uchar* vrow = valid_px.ptr<uchar>(y);
+            const uchar* sgrow = surf_gray.ptr<uchar>(y);
+            const uchar* smrow = surf_mask.ptr<uchar>(y);
+            for (int x = x_left; x < right_cut; ++x) {
+                if (vrow[x] == 0 || grow[x] == 0) continue;
+                const bool in_roi = expand_single_floor
+                    ? (arow[x] > 0 || drow[x] > 0)
+                    : (arow[x] > 0 || (drow[x] > 0 && crow[x] > 127));
+                if (!in_roi) continue;
+                const double fv = static_cast<double>(frow[x]);
+                const double gv = static_cast<double>(grow[x]);
+                q_vals.push_back(fv);
+                p_vals.push_back(gv);
+                if (arow[x] > 0 && grow[x] > 25) {
+                    ratios.push_back(fv / gv);
+                }
+                if (smrow[x] > 0) {
+                    sq_vals.push_back(fv);
+                    sp_vals.push_back(static_cast<double>(sgrow[x]));
+                }
+            }
+        }
+        if (q_vals.size() < 40) continue;
+
+        const double in_ratio = (ratios.size() >= 20) ? medianDouble(std::move(ratios)) : 0.0;
+        double ncc_r = 0.0, err_r = 999.0;
+        evalNccAndErr(q_vals, p_vals, ncc_r, err_r);
+        double ncc_s = 0.0, err_s = 999.0;
+        if (sq_vals.size() >= 30) {
+            evalNccAndErr(sq_vals, sp_vals, ncc_s, err_s);
+        }
+        const double ug_score = ncc_r * std::min(1.15, in_ratio) - 0.012 * err_r;
+        const double surf_score = ncc_s - 0.012 * err_s;
+        scored.push_back(ScoredUg{ug_score, surf_score, ncc_r, in_ratio, lm});
+    }
+
+    if (scored.empty()) {
+        out.mode = "surface";
+        out.is_surface = true;
+        out.score = 1.0;
+        out.margin = 1.0;
+        out.reason = "no active non-surface pixels in viewport";
+        return out;
+    }
+
+    std::sort(scored.begin(), scored.end(), [](const ScoredUg& a, const ScoredUg& b) {
+        return a.score > b.score;
+    });
+    const auto& top = scored[0];
+    const double m_run = (scored.size() > 1) ? (top.score - scored[1].score) : 1.0;
+    const double m_surf = top.score - top.surf_score;
+    out.score = top.score;
+    out.margin = std::min(m_run, m_surf);
+
+    if (top.in_ratio >= 0.68 && top.ncc_r >= 0.55 && m_surf >= 0.02 && m_run >= 0.03) {
+        out.mode = "layer";
+        out.is_surface = false;
+        out.layer_id = top.lm->info.id;
+        out.layer_name = top.lm->info.name;
+        out.reason = "content active_mask match";
+        return out;
+    }
+    if (top.ncc_r < 0.45 || top.surf_score >= top.score) {
+        out.mode = "surface";
+        out.is_surface = true;
+        out.reason = "surface baseline dominates";
+        return out;
+    }
+    out.mode = "unknown";
+    out.is_surface = false;
+    out.reason = "ambiguous floor appearance";
+    return out;
+}
+
 MinimapTrackerV2::MinimapTrackerV2(
     std::shared_ptr<const PackV2> pack,
     double unit_scale,
