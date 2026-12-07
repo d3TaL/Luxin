@@ -2625,6 +2625,26 @@ void MinimapTrackerV2::reset() {
     layer_latch_.reset();
 }
 
+void MinimapTrackerV2::setBigMapSoftHint(
+    const std::string& space,
+    double x,
+    double y,
+    double radius,
+    double timestamp_s
+) {
+    if (space.empty() || !std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(radius) || radius <= 0.0 || !std::isfinite(timestamp_s)) {
+        return;
+    }
+    has_bigmap_hint_ = true;
+    bigmap_hint_ = PositionFix{};
+    bigmap_hint_.space = space;
+    bigmap_hint_.x = x;
+    bigmap_hint_.y = y;
+    bigmap_hint_radius_ = std::clamp(radius, 250.0, 1600.0);
+    bigmap_hint_t_ = timestamp_s;
+}
+
 TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timestamp_s) {
     const double dt = has_last_t_ ? (timestamp_s - last_t_) : 0.0;
     if (dt > 2.0) has_hint_ = false;
@@ -2632,6 +2652,12 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
         const double soft_age = timestamp_s - soft_hint_t_;
         if (soft_age < 0.0 || soft_age > 120.0) {
             has_soft_hint_ = false;
+        }
+    }
+    if (has_bigmap_hint_) {
+        const double bm_age = timestamp_s - bigmap_hint_t_;
+        if (bm_age < 0.0 || bm_age > 120.0) {
+            has_bigmap_hint_ = false;
         }
     }
 
@@ -2684,11 +2710,54 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     } else if (has_pending_ && pending_elapsed > 0.0 && pending_elapsed <= 2.0) {
         const double pending_radius = std::max(30.0, 35.0 * pending_elapsed + 2.0);
         runLocalWithFallback(pending_, pending_radius);
-    } else if (!has_pending_ && has_soft_hint_) {
-        // Consume soft hint once: probe locally around pre-pause pose, fall back to global if moved/teleported.
-        const PositionFix probe_hint = soft_hint_;
+    } else if (!has_pending_ && (has_soft_hint_ || has_bigmap_hint_)) {
+        // Consume soft hints once:
+        // 1) Probe locally around pre-pause minimap pose (closed big map without TP).
+        // 2) If missed, probe around last confirmed big-map viewport center (TP within viewport).
+        // 3) If still missed, fall back to global search on the same already-extracted SIFT descriptors.
+        const bool try_soft = has_soft_hint_;
+        const PositionFix probe_soft = soft_hint_;
         has_soft_hint_ = false;
-        runLocalWithFallback(probe_hint, 60.0);
+
+        const bool try_bm = has_bigmap_hint_;
+        const PositionFix probe_bm = bigmap_hint_;
+        const double probe_bm_radius = bigmap_hint_radius_;
+        has_bigmap_hint_ = false;
+
+        if (try_soft && pack_) {
+            pack_->findMinimapCandidates(
+                q_pts, q_desc, mm, unit_, &probe_soft, 60.0, gates_, positions, &mm_stats);
+            std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+        }
+        if (has_best) {
+            search = "local";
+        } else {
+            if (try_bm && pack_) {
+                MinimapSearchStats bm_stats;
+                positions.clear();
+                pack_->findMinimapCandidates(
+                    q_pts, q_desc, mm, unit_, &probe_bm, probe_bm_radius, gates_, positions, &bm_stats);
+                mm_stats.ref_features_checked += bm_stats.ref_features_checked;
+                mm_stats.chunks_checked += bm_stats.chunks_checked;
+                mm_stats.layers_checked += bm_stats.layers_checked;
+                std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+            }
+            if (has_best) {
+                search = "local";
+            } else {
+                MinimapSearchStats fb_stats;
+                positions.clear();
+                if (pack_) {
+                    pack_->findMinimapCandidates(
+                        q_pts, q_desc, mm, unit_, nullptr, radius, gates_, positions, &fb_stats);
+                }
+                mm_stats.ref_features_checked += fb_stats.ref_features_checked;
+                mm_stats.chunks_checked += fb_stats.chunks_checked;
+                mm_stats.layers_checked += fb_stats.layers_checked;
+                std::tie(has_best, mode) = choosePosition(positions, gates_, best);
+                search = "local_fallback";
+            }
+        }
     } else {
         search = "global";
         if (pack_) {
@@ -2747,6 +2816,7 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     has_soft_hint_ = true;
     soft_hint_ = best;
     soft_hint_t_ = timestamp_s;
+    has_bigmap_hint_ = false;
     has_pending_ = false;
     failures_ = 0;
 

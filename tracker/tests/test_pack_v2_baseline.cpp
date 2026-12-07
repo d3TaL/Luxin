@@ -655,6 +655,88 @@ int testSurfaceSeamStitchingAndLayerDedup(const fs::path& tmp_dir, const cv::Mat
     return 0;
 }
 
+int testBigMapSoftHint(const fs::path& pack_dir, const cv::Mat& reference) {
+    // Reuses synthetic pack (reference 1200x1200, upp=2.0, origin=(1000, -400), space="space"):
+    // Spot A: pixel (400, 400) -> world (1800, 400)
+    // Spot B: pixel (800, 800) -> world (2600, 1200) (distance ~1131 world units from A, well past r=60 soft_hint!)
+    auto pack = luxin::PackV2::open(pack_dir.string());
+    REQUIRE(pack && pack->isValid());
+
+    auto makeCropAt = [&](int ref_cx, int ref_cy) {
+        cv::Mat mm_gray(720, 1560, CV_8UC1, cv::Scalar(20));
+        const auto spec = luxin::MinimapSpec::forFrameHeight(720);
+        const int cx = static_cast<int>(std::lround(spec.center_x));
+        const int cy = static_cast<int>(std::lround(spec.center_y));
+        const int half = 96;
+        reference(cv::Rect(ref_cx - half, ref_cy - half, half * 2, half * 2))
+            .copyTo(mm_gray(cv::Rect(cx - half, cy - half, half * 2, half * 2)));
+        cv::Mat mm_bgr;
+        cv::cvtColor(mm_gray, mm_bgr, cv::COLOR_GRAY2BGR);
+        return luxin::MinimapCrop::fromBgrFrame(mm_bgr, spec);
+    };
+
+    const auto crop_a = makeCropAt(400, 400);
+    const auto crop_b = makeCropAt(800, 800);
+    const double unit = 0.75 * 720.0 / 1440.0;
+
+    // 1. Track at A -> reset (enter big map) -> big map pans to near B -> TP to B ->
+    //    minimap soft_hint (A) misses, bigmap soft_hint (near B) hits with search_mode="local" (NO global)!
+    {
+        luxin::MinimapTrackerV2 tr(pack, unit);
+        const auto pa = tr.update(crop_a, 1.0);
+        REQUIRE(pa.position_mode == "pending");
+        const auto fa = tr.update(crop_a, 1.5);
+        REQUIRE(fa.has_position && fa.position_mode == "found");
+        REQUIRE(std::abs(fa.position.x - 1800.0) < 3.0 && std::abs(fa.position.y - 400.0) < 3.0);
+
+        tr.reset();
+        // Big map centered 220 world units from B (well inside radius=500, far from A)
+        tr.setBigMapSoftHint("space", 2420.0, 1080.0, 500.0, 4.0);
+        const auto p1 = tr.update(crop_b, 6.0);
+        REQUIRE(p1.position_mode == "pending");
+        REQUIRE(p1.search_mode == "local");
+        const auto f1 = tr.update(crop_b, 6.5);
+        REQUIRE(f1.has_position && f1.position_mode == "found" && f1.search_mode == "local");
+        REQUIRE(std::abs(f1.position.x - 2600.0) < 3.0 && std::abs(f1.position.y - 1200.0) < 3.0);
+    }
+
+    // 2. TP outside big-map viewport -> both hints miss -> local_fallback -> pending -> found
+    {
+        luxin::MinimapTrackerV2 tr(pack, unit);
+        tr.setBigMapSoftHint("space", 1800.0, 400.0, 300.0, 4.0);
+        const auto p1 = tr.update(crop_b, 6.0);
+        REQUIRE(p1.position_mode == "pending");
+        REQUIRE(p1.search_mode == "local_fallback");
+        const auto f1 = tr.update(crop_b, 6.5);
+        REQUIRE(f1.has_position && f1.position_mode == "found" && f1.search_mode == "local");
+        REQUIRE(std::abs(f1.position.x - 2600.0) < 3.0 && std::abs(f1.position.y - 1200.0) < 3.0);
+    }
+
+    // 3. Close big map without TP -> minimap soft_hint (A) hits first and consumes bigmap hint
+    {
+        luxin::MinimapTrackerV2 tr(pack, unit);
+        REQUIRE(tr.update(crop_a, 1.0).position_mode == "pending");
+        REQUIRE(tr.update(crop_a, 1.5).position_mode == "found");
+        tr.reset();
+        tr.setBigMapSoftHint("space", 2600.0, 1200.0, 400.0, 4.0);
+        const auto p1 = tr.update(crop_a, 5.0);
+        REQUIRE(p1.position_mode == "pending" && p1.search_mode == "local");
+        // Now immediately reset without confirming: both one-shot hints were already consumed -> must go global!
+        tr.reset();
+        const auto p2 = tr.update(crop_b, 6.0);
+        REQUIRE(p2.position_mode == "pending" && p2.search_mode == "global");
+    }
+
+    // 4. Expired big-map hint (>120s) -> ignored, straight to global
+    {
+        luxin::MinimapTrackerV2 tr(pack, unit);
+        tr.setBigMapSoftHint("space", 2600.0, 1200.0, 400.0, 10.0);
+        const auto p1 = tr.update(crop_b, 140.0);
+        REQUIRE(p1.position_mode == "pending" && p1.search_mode == "global");
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -795,6 +877,7 @@ int main(int argc, char** argv) {
     }) != 0);
 
     REQUIRE(testSurfaceSeamStitchingAndLayerDedup(tmp_dir, reference) == 0);
+    REQUIRE(testBigMapSoftHint(pack_dir, reference) == 0);
 
     std::cout << "pack_v2_baseline tests passed\n";
     return 0;

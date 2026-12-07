@@ -45,7 +45,44 @@ struct NativeTrackerContext {
     int frame_width = 0;
     int frame_height = 0;
     luxin::MinimapSpec last_spec;
+    struct PendingBigMapHint {
+        bool valid = false;
+        std::string space;
+        double x = 0.0;
+        double y = 0.0;
+        double radius = 0.0;
+        double timestamp_s = 0.0;
+    } pending_bigmap_hint;
 };
+
+void recordBigMapSoftHint(NativeTrackerContext* ctx, const luxin::BigMapGeometry& g) {
+    if (!ctx || g.mode != "found" || g.space.empty() ||
+        g.frame_width <= 0 || g.frame_height <= 0 ||
+        g.matrix.empty() || g.matrix.rows != 2 || g.matrix.cols != 3 ||
+        g.matrix.type() != CV_64F || !cv::checkRange(g.matrix)) {
+        return;
+    }
+    const double scale = std::hypot(g.matrix.at<double>(0, 0), g.matrix.at<double>(1, 0));
+    if (!std::isfinite(scale) || scale <= 1e-6) return;
+    cv::Mat inv;
+    cv::invertAffineTransform(g.matrix, inv);
+    if (inv.empty() || !cv::checkRange(inv)) return;
+    const double px = g.frame_width * 0.5;
+    const double py = g.frame_height * 0.5;
+    const double cx = inv.at<double>(0, 0) * px + inv.at<double>(0, 1) * py + inv.at<double>(0, 2);
+    const double cy = inv.at<double>(1, 0) * px + inv.at<double>(1, 1) * py + inv.at<double>(1, 2);
+    const double half_diag = 0.5 * std::hypot(static_cast<double>(g.frame_width), static_cast<double>(g.frame_height)) / scale;
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(half_diag) || !std::isfinite(g.timestamp_seconds)) {
+        return;
+    }
+    const double radius = std::clamp(half_diag, 250.0, 1600.0);
+    ctx->pending_bigmap_hint = NativeTrackerContext::PendingBigMapHint{
+        true, g.space, cx, cy, radius, g.timestamp_seconds
+    };
+    if (ctx->minimap_v2) {
+        ctx->minimap_v2->setBigMapSoftHint(g.space, cx, cy, radius, g.timestamp_seconds);
+    }
+}
 
 // Match fromBgrFrame's padded crop, before any potentially overflowing integer casts.
 bool validCrop(const luxin::MinimapSpec& spec, int width, int height) {
@@ -248,6 +285,9 @@ static jstring motionUpdate(
         out<<std::setprecision(17)<<"{\"version\":2,\"mode\":"<<jsonString(g.mode)<<",\"phase\":"<<jsonString(result.phase)
            <<",\"timings\":{\"lkMs\":"<<s.lk_ms<<",\"ransacMs\":"<<s.ransac_ms<<",\"fallbackMs\":"<<s.fallback_ms<<'}';
         if(g.mode=="found") {
+            if (result.phase == "tracking") {
+                recordBigMapSoftHint(ctx, g);
+            }
             out<<",\"v2\":{\"space\":"<<jsonString(g.space)<<",\"reference\":"<<jsonString(g.reference)
                <<",\"frameWidth\":"<<g.frame_width<<",\"frameHeight\":"<<g.frame_height
                <<",\"timestampSeconds\":"<<g.timestamp_seconds<<",\"poseTimestampNs\":"<<timestamp_ns
@@ -332,6 +372,9 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeRegisterBigMapV2(
             << ",\"phase\":" << jsonString(result.phase)
             << ",\"version\":2,\"measuredMotion\":" << (result.measured_motion ? "true" : "false");
         if (g.mode == "found") {
+            if (result.phase == "tracking") {
+                recordBigMapSoftHint(ctx, g);
+            }
             out << ",\"v2\":{"
                 << "\"space\":" << jsonString(g.space)
                 << ",\"reference\":" << jsonString(g.reference)
@@ -520,6 +563,7 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeLoadPackV2(
         ctx->tracker.reset();
         ctx->pack_v2 = std::move(pack);
         ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, ctx->unit_scale);
+        ctx->pending_bigmap_hint = {};
         ctx->bigmap.reset();
         ctx->motion.setPackV2(ctx->pack_v2);
         LOGI("BigMap stage=reset reason=reference_added schemaVersion=2 layers=%zu chunks=%zu bmFeatures=%zu nativeMs=%.1f",
@@ -680,6 +724,11 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
             // Recreate only tracking state; shared reference models remain loaded.
             if (use_v2) {
                 ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, scale);
+                if (ctx->pending_bigmap_hint.valid) {
+                    const auto& h = ctx->pending_bigmap_hint;
+                    ctx->minimap_v2->setBigMapSoftHint(h.space, h.x, h.y, h.radius, h.timestamp_s);
+                    ctx->pending_bigmap_hint.valid = false;
+                }
             } else {
                 ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, scale);
             }
@@ -692,6 +741,7 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeUpdateFrame(
         auto res = use_v2
             ? ctx->minimap_v2->update(mm, static_cast<double>(timestamp_s))
             : ctx->tracker->update(mm, static_cast<double>(timestamp_s));
+        ctx->pending_bigmap_hint.valid = false;
         LOGI("BigMap stage=minimap frame=%dx%d mode=%s searchMode=%s inliers=%d nativeMs=%.1f "
              "featuresMs=%.1f matchMs=%.1f keypoints=%d refFeatures=%d chunks=%d layers=%d",
             frame_bgr.cols, frame_bgr.rows, res.position_mode.c_str(), res.search_mode.c_str(),

@@ -193,6 +193,13 @@ public:
     );
 
     void reset();
+    void setBigMapSoftHint(
+        const std::string& space,
+        double x,
+        double y,
+        double radius,
+        double timestamp_s
+    );
     TrackingStepResult update(const MinimapCrop& mm, double timestamp_s);
 
 private:
@@ -207,6 +214,10 @@ private:
     bool has_soft_hint_ = false;
     PositionFix soft_hint_;
     double soft_hint_t_ = 0.0;
+    bool has_bigmap_hint_ = false;
+    PositionFix bigmap_hint_;
+    double bigmap_hint_radius_ = 0.0;
+    double bigmap_hint_t_ = 0.0;
     bool has_pending_ = false;
     PositionFix pending_;
     double pending_t_ = 0.0;
