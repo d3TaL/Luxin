@@ -77,6 +77,47 @@ class BuildPackV2Test(unittest.TestCase):
                     self.assertEqual(chdr[1], builder.BINARY_VERSION)
                     self.assertEqual(chdr[19], len(cbytes))
 
+    def test_prunes_coarse_surface_mm_inside_finer_union_keeping_outer_band(self):
+        # Coarse surface_z11 tile covers [0..3200] x [0..3200] at upp=4.0 (800x800 px)
+        rng = np.random.default_rng(11)
+        coarse_img = rng.integers(40, 220, size=(800, 800), dtype=np.uint8)
+        coarse_img = cv2.GaussianBlur(coarse_img, (5, 5), 1.0)
+        for _ in range(300):
+            x, y = int(rng.integers(20, 780)), int(rng.integers(20, 780))
+            cv2.circle(coarse_img, (x, y), int(rng.integers(6, 18)), int(rng.integers(20, 240)), -1, cv2.LINE_AA)
+        cmask = np.full((800, 800), 255, dtype=np.uint8)
+        coarse = common.ReferenceLayerData(
+            index=0, id="surface_z11_0_0", name="Coarse", space="twt702",
+            gray=coarse_img, active_mask=cmask, context_mask=cmask,
+            units_per_px=4.0, origin_x=0.0, origin_y=0.0,
+        )
+        # Two adjacent finer surface_z12 tiles covering [0..2000] x [0..1600] (seam at x=1000)
+        fine1 = self._make_textured_layer("surface_z12_0_0", "twt702", 0.0, 0.0, 2.0, seed=12)
+        fine2 = self._make_textured_layer("surface_z12_1_0", "twt702", 640.0, 0.0, 2.0, seed=13)
+        # Fine union is [0..1280] x [0..640]. With inset=100, interior [100..1180] x [100..540] (including seam x=640) is pruned.
+        layers = [
+            builder.LayerInput(coarse, builder.LAYER_FLAG_BIGMAP | builder.LAYER_FLAG_MINIMAP),
+            builder.LayerInput(fine1, builder.LAYER_FLAG_MINIMAP),
+            builder.LayerInput(fine2, builder.LAYER_FLAG_MINIMAP),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out_pruned = Path(td) / "pruned-v2.zip"
+            out_full = Path(td) / "full-v2.zip"
+            s_pruned = builder.build_pack_v2(
+                layers, out_pruned, pack_id="p", pack_title="P",
+                nlist=16, chunk_size_units=4096, thumb_max_side=128, prune_coarse_inset_units=100.0
+            )
+            s_full = builder.build_pack_v2(
+                layers, out_full, pack_id="f", pack_title="F",
+                nlist=16, chunk_size_units=4096, thumb_max_side=128, prune_coarse_inset_units=-1.0
+            )
+            self.assertGreater(s_pruned["pruned_coarse_mm_features"], 0)
+            self.assertEqual(s_full["pruned_coarse_mm_features"], 0)
+            self.assertEqual(
+                s_pruned["num_mm_features"] + s_pruned["pruned_coarse_mm_features"],
+                s_full["num_mm_features"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

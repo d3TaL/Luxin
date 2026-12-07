@@ -16,6 +16,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <set>
 #include <vector>
 
 #ifdef __unix__
@@ -434,6 +435,226 @@ int testSimdKernelsBitExact() {
     return 0;
 }
 
+int testSurfaceSeamStitchingAndLayerDedup(const fs::path& tmp_dir, const cv::Mat& reference) {
+    // Split 1200x1200 reference along vertical seam x=600 into two butt-jointed surface_z12 tiles
+    // at upp=2.0 (left: world x=[0..1200], right: world x=[1200..2400]), plus a coarse overlapping
+    // surface_z11 tile at upp=4.0 covering [0..2400].
+    // Mask each half so each tile has features ONLY on its side of the seam; verify that a minimap
+    // crop centered right on the seam (x=1200, y=1200) stitches both halves into one match AND
+    // classifyMinimapLayer resolves cleanly to a surface_z12 tile (never "ambiguous").
+    const fs::path pack_dir = tmp_dir / "seam_pack";
+    fs::create_directories(pack_dir);
+
+    auto sift = cv::SIFT::create(0, 3, 0.02);
+    cv::Mat left = reference(cv::Rect(0, 0, 600, 1200)).clone();
+    cv::Mat right = reference(cv::Rect(600, 0, 600, 1200)).clone();
+    cv::Mat coarse;
+    cv::resize(reference, coarse, cv::Size(600, 600), 0, 0, cv::INTER_AREA);
+
+    // Extract minimap SIFT on left & right halves separately (simulating disjoint z12 tiles).
+    cv::Mat lmask(left.size(), CV_8UC1, cv::Scalar(255));
+    cv::Mat rmask(right.size(), CV_8UC1, cv::Scalar(255));
+    cv::Mat cmask(coarse.size(), CV_8UC1, cv::Scalar(255));
+    std::vector<cv::KeyPoint> l_kps, r_kps;
+    cv::Mat l_desc, r_desc;
+    sift->detectAndCompute(left, lmask, l_kps, l_desc);
+    sift->detectAndCompute(right, rmask, r_kps, r_desc);
+    REQUIRE(l_kps.size() >= 50 && r_kps.size() >= 50);
+
+    // Pick 5 spatially distinct features inside the annular minimap mask on each side of the
+    // seam (5 left + 5 right = 10 total), while excluding the rest of the crop area, so NEITHER
+    // tile alone can reach min_inliers=6 and ONLY cross-seam stitching succeeds!
+    std::vector<float> mm_pts;
+    std::vector<uint16_t> mm_layers;
+    std::vector<uint8_t> mm_u8;
+    auto pushKps = [&](const std::vector<cv::KeyPoint>& kps, const cv::Mat& desc, uint16_t lid,
+                       int cap_in_crop, float x_off) {
+        int in_crop = 0;
+        std::set<std::pair<int, int>> used_pos;
+        for (size_t i = 0; i < kps.size(); ++i) {
+            const float gx = kps[i].pt.x + x_off;
+            const float gy = kps[i].pt.y;
+            const float dx = gx - 600.0f;
+            const float dy = gy - 600.0f;
+            const float dist = std::hypot(dx, dy);
+            const bool inside_crop_box = (std::abs(dx) <= 105.0f && std::abs(dy) <= 105.0f);
+            if (inside_crop_box) {
+                // Only keep well-inside-annulus distinct points (outside center arrow mask, inside ring)
+                if (dist < 22.0f || dist > 72.0f || std::abs(dx) < 8.0f) continue;
+                const auto pos_key = std::make_pair(static_cast<int>(std::lround(gx / 6.0f)),
+                                                    static_cast<int>(std::lround(gy / 6.0f)));
+                if (in_crop >= cap_in_crop || !used_pos.insert(pos_key).second) continue;
+                ++in_crop;
+            }
+            mm_pts.push_back(kps[i].pt.x);
+            mm_pts.push_back(kps[i].pt.y);
+            mm_layers.push_back(lid);
+            const float* src = desc.ptr<float>(static_cast<int>(i));
+            for (int c = 0; c < 128; ++c) {
+                mm_u8.push_back(cv::saturate_cast<uchar>(std::lround(src[c])));
+            }
+        }
+        return in_crop;
+    };
+    const int n_left_crop = pushKps(l_kps, l_desc, 0, 5, 0.0f);
+    const int n_right_crop = pushKps(r_kps, r_desc, 1, 5, 600.0f);
+    REQUIRE(n_left_crop == 5 && n_right_crop == 5);
+    const uint32_t n_mm = static_cast<uint32_t>(mm_layers.size());
+    uint32_t mm_cnt[3] = {0, 0, 0};
+    for (uint16_t l : mm_layers) ++mm_cnt[l];
+
+    auto pad64 = [](std::vector<uint8_t>& buf) {
+        while ((buf.size() & 63u) != 0) buf.push_back(0);
+    };
+    auto appendBytes = [&](std::vector<uint8_t>& buf, const void* ptr, size_t n) -> uint64_t {
+        pad64(buf);
+        const uint64_t off = buf.size();
+        const auto* p = static_cast<const uint8_t*>(ptr);
+        buf.insert(buf.end(), p, p + n);
+        return off;
+    };
+
+    // Minimal dummy 1 bigmap feature so IndexV2Header passes validation
+    const uint32_t n_bm = 1;
+    std::vector<float> pca_mean(128, 0.0f), pca_comp(64 * 128, 0.0f);
+    for (int i = 0; i < 64; ++i) pca_comp[i * 128 + i] = 1.0f;
+    std::vector<float> centroid(64, 0.0f); centroid[0] = 1.0f;
+    std::vector<int8_t> bm_i8(64, 0); bm_i8[0] = 127;
+    float bm_pt3[3] = {100.0f, 100.0f, 4.0f};
+    float bm_pt2[2] = {100.0f, 100.0f};
+    uint16_t bm_lay[1] = {2};
+    uint32_t ivf_offs[2] = {0, 1};
+
+    std::vector<uint8_t> cbuf(sizeof(luxin::ChunkV2Header), 0);
+    luxin::ChunkV2Header ch {};
+    std::memcpy(ch.magic, "LXNV2CHK", 8);
+    ch.version = luxin::kPackV2BinaryVersion;
+    ch.chunk_id = 0; ch.cell_x = 0; ch.cell_y = 0; ch.pca_dim = 64;
+    ch.num_bm_features = n_bm; ch.num_mm_features = n_mm;
+    ch.min_x = 0.0; ch.min_y = 0.0; ch.max_x = 2400.0; ch.max_y = 2400.0;
+    ch.bm_pts_off = appendBytes(cbuf, bm_pt2, sizeof(bm_pt2));
+    ch.bm_layers_off = appendBytes(cbuf, bm_lay, sizeof(bm_lay));
+    ch.bm_desc_off = appendBytes(cbuf, bm_i8.data(), bm_i8.size());
+    ch.mm_pts_off = appendBytes(cbuf, mm_pts.data(), mm_pts.size() * sizeof(float));
+    ch.mm_layers_off = appendBytes(cbuf, mm_layers.data(), mm_layers.size() * sizeof(uint16_t));
+    ch.mm_desc_off = appendBytes(cbuf, mm_u8.data(), mm_u8.size());
+    pad64(cbuf);
+    ch.total_file_size = cbuf.size();
+    std::memcpy(cbuf.data(), &ch, sizeof(ch));
+    {
+        std::ofstream out(pack_dir / "chunk_0000.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(cbuf.data()), static_cast<std::streamsize>(cbuf.size()));
+        REQUIRE(static_cast<bool>(out));
+    }
+
+    std::string strings(1, '\0');
+    auto addStr = [&](const std::string& s) -> uint32_t {
+        const uint32_t off = static_cast<uint32_t>(strings.size());
+        strings.append(s);
+        strings.push_back('\0');
+        return off;
+    };
+    std::vector<uint8_t> thumbs;
+    auto addLayerRec = [&](const std::string& id, const cv::Mat& img, double upp, double ox, double oy,
+                           uint32_t bm_n, uint32_t mm_n, uint32_t flags) -> luxin::LayerRecordV2 {
+        cv::Mat tg, tm;
+        cv::resize(img, tg, cv::Size(128, 128), 0, 0, cv::INTER_AREA);
+        tm = cv::Mat(128, 128, CV_8UC1, cv::Scalar(255));
+        luxin::LayerRecordV2 lr {};
+        lr.id_str_off = addStr(id);
+        lr.name_str_off = addStr(id);
+        lr.space_str_off = addStr("twt702");
+        lr.units_per_px = upp;
+        lr.origin_x = ox;
+        lr.origin_y = oy;
+        lr.width = static_cast<uint32_t>(img.cols);
+        lr.height = static_cast<uint32_t>(img.rows);
+        lr.thumb_w = 128; lr.thumb_h = 128;
+        lr.thumb_gray_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tg.data, tg.data + 128 * 128);
+        lr.thumb_active_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tm.data, tm.data + 128 * 128);
+        lr.thumb_context_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tm.data, tm.data + 128 * 128);
+        lr.num_bm_features = bm_n;
+        lr.num_mm_features = mm_n;
+        lr.layer_flags = flags;
+        return lr;
+    };
+    luxin::LayerRecordV2 lrs[3] = {
+        addLayerRec("surface_z12_0_0", left, 2.0, 0.0, 0.0, 0, mm_cnt[0], luxin::kPackV2LayerFlagMinimap),
+        addLayerRec("surface_z12_1_0", right, 2.0, 1200.0, 0.0, 0, mm_cnt[1], luxin::kPackV2LayerFlagMinimap),
+        addLayerRec("surface_z11_0_0", coarse, 4.0, 0.0, 0.0, 1, 0,
+                    luxin::kPackV2LayerFlagBigMap | luxin::kPackV2LayerFlagMinimap),
+    };
+    luxin::ChunkDirRecordV2 cr {};
+    cr.chunk_id = 0;
+    cr.filename_str_off = addStr("chunk_0000.bin");
+    cr.space_str_off = lrs[0].space_str_off;
+    cr.num_bm_features = n_bm; cr.num_mm_features = n_mm;
+    cr.min_x = 0.0; cr.min_y = 0.0; cr.max_x = 2400.0; cr.max_y = 2400.0;
+
+    std::vector<uint8_t> ibuf(sizeof(luxin::IndexV2Header), 0);
+    luxin::IndexV2Header ih {};
+    std::memcpy(ih.magic, "LXNV2IDX", 8);
+    ih.version = luxin::kPackV2BinaryVersion;
+    ih.pca_dim = 64; ih.raw_dim = 128; ih.nlist = 1;
+    ih.num_layers = 3; ih.num_chunks = 1; ih.num_bm_features = n_bm;
+    ih.chunk_size_units = 4096; ih.q_scale = 127.0f;
+    ih.strings_off = appendBytes(ibuf, strings.data(), strings.size());
+    ih.strings_size = strings.size();
+    ih.layers_off = appendBytes(ibuf, lrs, sizeof(lrs));
+    ih.chunks_off = appendBytes(ibuf, &cr, sizeof(cr));
+    ih.pca_mean_off = appendBytes(ibuf, pca_mean.data(), pca_mean.size() * sizeof(float));
+    ih.pca_comp_off = appendBytes(ibuf, pca_comp.data(), pca_comp.size() * sizeof(float));
+    ih.ivf_centroids_off = appendBytes(ibuf, centroid.data(), centroid.size() * sizeof(float));
+    ih.ivf_offsets_off = appendBytes(ibuf, ivf_offs, sizeof(ivf_offs));
+    ih.ivf_pts_off = appendBytes(ibuf, bm_pt3, sizeof(bm_pt3));
+    ih.ivf_layers_off = appendBytes(ibuf, bm_lay, sizeof(bm_lay));
+    ih.ivf_desc_off = appendBytes(ibuf, bm_i8.data(), bm_i8.size());
+    ih.thumbs_off = appendBytes(ibuf, thumbs.data(), thumbs.size());
+    ih.thumbs_size = thumbs.size();
+    pad64(ibuf);
+    ih.total_file_size = ibuf.size();
+    std::memcpy(ibuf.data(), &ih, sizeof(ih));
+    {
+        std::ofstream out(pack_dir / "index_v2.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(ibuf.data()), static_cast<std::streamsize>(ibuf.size()));
+        REQUIRE(static_cast<bool>(out));
+    }
+
+    auto pack = luxin::PackV2::open(pack_dir.string());
+    REQUIRE(pack && pack->isValid());
+
+    // Build minimap frame centered EXACTLY on the seam x=600 (world x=1200), y=600 (world y=1200).
+    // Each half alone only has 5 features (< min_inliers=6), so ONLY cross-seam stitching can match!
+    cv::Mat mm_gray(720, 1560, CV_8UC1, cv::Scalar(20));
+    const auto spec = luxin::MinimapSpec::forFrameHeight(720);
+    const int cx = static_cast<int>(std::lround(spec.center_x));
+    const int cy = static_cast<int>(std::lround(spec.center_y));
+    const int half = 96;
+    reference(cv::Rect(600 - half, 600 - half, half * 2, half * 2))
+        .copyTo(mm_gray(cv::Rect(cx - half, cy - half, half * 2, half * 2)));
+    cv::Mat mm_bgr;
+    cv::cvtColor(mm_gray, mm_bgr, cv::COLOR_GRAY2BGR);
+    auto mm = luxin::MinimapCrop::fromBgrFrame(mm_bgr, spec);
+
+    luxin::MinimapTrackerV2 tracker(pack, 0.75 * 720.0 / 1440.0);
+    const auto r1 = tracker.update(mm, 1.0);
+    REQUIRE(r1.position_mode == "pending");
+    const auto r2 = tracker.update(mm, 1.5);
+    REQUIRE(r2.has_position && r2.position_mode == "found");
+    REQUIRE(r2.position.inliers >= 6);
+    REQUIRE(std::abs(r2.position.x - 1200.0) < 3.0);
+    REQUIRE(std::abs(r2.position.y - 1200.0) < 3.0);
+    const auto r3 = tracker.update(mm, 2.0);
+    REQUIRE(r3.has_position && r3.position_mode == "track");
+    // Must prefer surface_z12_* over overlapping coarse surface_z11_0_0 and resolve cleanly on exact seam!
+    REQUIRE(r3.layer.mode == "known");
+    REQUIRE(r3.layer.layer.rfind("surface_z12_", 0) == 0);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -572,6 +793,8 @@ int main(int argc, char** argv) {
         "--frames", frame_bm.string(), frame_mm.string(),
         "--compare", broken_mm.string()
     }) != 0);
+
+    REQUIRE(testSurfaceSeamStitchingAndLayerDedup(tmp_dir, reference) == 0);
 
     std::cout << "pack_v2_baseline tests passed\n";
     return 0;

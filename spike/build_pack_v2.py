@@ -158,6 +158,112 @@ def extract_bigmap_upright_rootsift(layer: common.ReferenceLayerData) -> Tuple[n
     return pts, sizes, desc
 
 
+def _prune_coarse_surface_mm_features(
+    layer_inputs: Sequence[LayerInput],
+    mm_pts_per_layer: List[np.ndarray],
+    mm_desc_per_layer: List[np.ndarray],
+    inset_units: float,
+) -> int:
+    """Drop coarse surface_* minimap features strictly inside finer surface_* coverage.
+
+    Uses an eroded union mask (padded beyond the coarse tile's bounds) so internal seams
+    between adjacent finer tiles are NOT treated as outer boundaries, while a border band
+    of `inset_units` around the outer edge of the finer region is kept for seamless handoff.
+    """
+    if inset_units < 0.0:
+        return 0
+    surface_indices = [
+        i for i, it in enumerate(layer_inputs)
+        if (it.flags & LAYER_FLAG_MINIMAP) and it.layer.id.startswith("surface_")
+    ]
+    pruned_total = 0
+    step = 16.0
+    inset_px = int(math.ceil(inset_units / step))
+
+    for lid in surface_indices:
+        pts = mm_pts_per_layer[lid]
+        if len(pts) == 0:
+            continue
+        coarse = layer_inputs[lid].layer
+        finer = [
+            layer_inputs[j].layer for j in surface_indices
+            if j != lid
+            and layer_inputs[j].layer.space == coarse.space
+            and layer_inputs[j].layer.units_per_px < coarse.units_per_px - 1e-6
+        ]
+        if not finer:
+            continue
+
+        ch, cw = coarse.gray.shape[:2]
+        pad_u = (inset_px + 2) * step
+        gx0 = coarse.origin_x - pad_u
+        gy0 = coarse.origin_y - pad_u
+        gx1 = coarse.origin_x + cw * coarse.units_per_px + pad_u
+        gy1 = coarse.origin_y + ch * coarse.units_per_px + pad_u
+        gw = max(1, int(math.ceil((gx1 - gx0) / step)))
+        gh = max(1, int(math.ceil((gy1 - gy0) / step)))
+        union_mask = np.zeros((gh, gw), dtype=np.uint8)
+
+        any_overlap = False
+        for fl in finer:
+            fh, fw = fl.gray.shape[:2]
+            fx0 = fl.origin_x
+            fy0 = fl.origin_y
+            fx1 = fx0 + fw * fl.units_per_px
+            fy1 = fy0 + fh * fl.units_per_px
+            ix0 = max(gx0, fx0)
+            iy0 = max(gy0, fy0)
+            ix1 = min(gx1, fx1)
+            iy1 = min(gy1, fy1)
+            if ix1 <= ix0 or iy1 <= iy0:
+                continue
+            any_overlap = True
+            # Project finer context_mask (where >0) onto union_mask grid
+            ux0 = max(0, int(math.floor((ix0 - gx0) / step)))
+            uy0 = max(0, int(math.floor((iy0 - gy0) / step)))
+            ux1 = min(gw, int(math.ceil((ix1 - gx0) / step)))
+            uy1 = min(gh, int(math.ceil((iy1 - gy0) / step)))
+            if ux1 <= ux0 or uy1 <= uy0:
+                continue
+            xs = gx0 + (np.arange(ux0, ux1, dtype=np.float64) + 0.5) * step
+            ys = gy0 + (np.arange(uy0, uy1, dtype=np.float64) + 0.5) * step
+            fxs = np.floor((xs - fx0) / fl.units_per_px).astype(np.int32)
+            fys = np.floor((ys - fy0) / fl.units_per_px).astype(np.int32)
+            valid_x = (fxs >= 0) & (fxs < fw)
+            valid_y = (fys >= 0) & (fys < fh)
+            if not (valid_x.any() and valid_y.any()):
+                continue
+            fxs_c = np.clip(fxs, 0, fw - 1)
+            fys_c = np.clip(fys, 0, fh - 1)
+            ctx = fl.context_mask if fl.context_mask is not None else np.full((fh, fw), 255, dtype=np.uint8)
+            sampled = (ctx[np.ix_(fys_c, fxs_c)] > 127) & np.outer(valid_y, valid_x)
+            union_mask[uy0:uy1, ux0:ux1][sampled] = 255
+
+        if not any_overlap or not union_mask.any():
+            continue
+        if inset_px > 0:
+            ksize = 2 * inset_px + 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+            eroded = cv2.erode(union_mask, kernel)
+        else:
+            eroded = union_mask
+        if not eroded.any():
+            continue
+
+        wx = pts[:, 0].astype(np.float64) * coarse.units_per_px + coarse.origin_x
+        wy = pts[:, 1].astype(np.float64) * coarse.units_per_px + coarse.origin_y
+        gxs = np.clip(np.floor((wx - gx0) / step).astype(np.int32), 0, gw - 1)
+        gys = np.clip(np.floor((wy - gy0) / step).astype(np.int32), 0, gh - 1)
+        drop = eroded[gys, gxs] > 0
+        n_drop = int(drop.sum())
+        if n_drop > 0:
+            keep = ~drop
+            mm_pts_per_layer[lid] = np.ascontiguousarray(pts[keep], dtype=np.float32)
+            mm_desc_per_layer[lid] = np.ascontiguousarray(mm_desc_per_layer[lid][keep], dtype=np.uint8)
+            pruned_total += n_drop
+    return pruned_total
+
+
 def build_pack_v2(
     layer_inputs: Sequence[LayerInput],
     out_zip: Path,
@@ -170,6 +276,7 @@ def build_pack_v2(
     chunk_size_units: int = 4096,
     thumb_max_side: int = 256,
     seed: int = 42,
+    prune_coarse_inset_units: float = 300.0,
 ) -> dict:
     if not layer_inputs:
         raise ValueError("No input layers provided")
@@ -225,6 +332,11 @@ def build_pack_v2(
             mm_counts.append(0)
             mm_pts_per_layer.append(np.empty((0, 2), dtype=np.float32))
             mm_desc_per_layer.append(np.empty((0, 128), dtype=np.uint8))
+
+    pruned_coarse_mm = _prune_coarse_surface_mm_features(
+        layer_inputs, mm_pts_per_layer, mm_desc_per_layer, prune_coarse_inset_units
+    )
+    mm_counts = [len(p) for p in mm_pts_per_layer]
 
     t_feat = time.perf_counter()
 
@@ -507,6 +619,7 @@ def build_pack_v2(
         "num_chunks": len(chunk_files),
         "num_bm_features": num_bm,
         "num_mm_features": sum(mm_counts),
+        "pruned_coarse_mm_features": pruned_coarse_mm,
         "nlist": eff_nlist,
         "q_scale": float(q_scale),
         "timings_ms": {
@@ -551,6 +664,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--nlist", type=int, default=256)
     ap.add_argument("--chunk-size", type=int, default=4096)
     ap.add_argument("--thumb-max", type=int, default=256)
+    ap.add_argument("--prune-coarse-inset", type=float, default=300.0,
+                    help="Prune coarse surface_* minimap features >= this many world units inside finer surface_* coverage (<0 disables)")
     args = ap.parse_args(argv)
 
     cv2.setNumThreads(1)
@@ -576,6 +691,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         nlist=args.nlist,
         chunk_size_units=args.chunk_size,
         thumb_max_side=args.thumb_max,
+        prune_coarse_inset_units=args.prune_coarse_inset,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

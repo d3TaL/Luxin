@@ -2254,9 +2254,56 @@ void PackV2::findMinimapCandidates(
         }
     }
 
-    // Group candidate minimap features per layer from relevant spatial chunks
+    // Group candidate minimap features from relevant spatial chunks.
+    // Non-surface (underground/multi-floor) layers stay isolated per layer_id so overlapping
+    // floors never compete in Lowe's ratio test. Surface mosaic tiles (id "surface_*") with the
+    // same (space, units_per_px) are stitched into one virtual mosaic grid so minimap crops
+    // straddling tile seams match seamlessly in a single RANSAC pass.
+    auto isSurfaceLayer = [](const PackV2LayerInfo& info) -> bool {
+        return info.id.rfind("surface_", 0) == 0;
+    };
+    struct GroupKey {
+        bool is_surface = false;
+        uint16_t lid = 0;
+        std::string space;
+        int64_t upp_milli = 0;
+        bool operator<(const GroupKey& o) const {
+            if (is_surface != o.is_surface) return is_surface < o.is_surface;
+            if (!is_surface) return lid < o.lid;
+            if (space != o.space) return space < o.space;
+            return upp_milli < o.upp_milli;
+        }
+    };
+    struct SurfaceGroupMeta {
+        double base_ox = 0.0;
+        double base_oy = 0.0;
+        double upp = 1.0;
+        std::string space;
+        std::vector<uint16_t> all_lids;
+    };
+    std::map<GroupKey, SurfaceGroupMeta> surface_meta;
+    for (uint16_t lid = 0; lid < static_cast<uint16_t>(impl_->layers.size()); ++lid) {
+        const auto& lm = impl_->layers[lid];
+        if ((lm.info.flags & kPackV2LayerFlagMinimap) == 0 || !isSurfaceLayer(lm.info)) continue;
+        GroupKey gk{true, 0, lm.info.space, static_cast<int64_t>(std::llround(lm.info.units_per_px * 1000.0))};
+        auto it = surface_meta.find(gk);
+        if (it == surface_meta.end()) {
+            surface_meta.emplace(gk, SurfaceGroupMeta{
+                lm.info.origin_x, lm.info.origin_y, lm.info.units_per_px, lm.info.space, {lid}
+            });
+        } else {
+            it->second.base_ox = std::min(it->second.base_ox, lm.info.origin_x);
+            it->second.base_oy = std::min(it->second.base_oy, lm.info.origin_y);
+            it->second.all_lids.push_back(lid);
+        }
+    }
+
+    struct GroupFeatures {
+        std::vector<std::pair<cv::Point2f, const uint8_t*>> rfeats;
+        std::set<uint16_t> active_lids;
+    };
     std::vector<std::shared_ptr<const MappedChunk>> pinned;
-    std::unordered_map<uint16_t, std::vector<std::pair<cv::Point2f, const uint8_t*>>> per_layer;
+    std::map<GroupKey, GroupFeatures> per_group;
 
     const double pad = hint ? (radius + 200.0) : 0.0;
     for (const auto& cm : impl_->chunks) {
@@ -2280,20 +2327,42 @@ void PackV2::findMinimapCandidates(
             if ((lm.info.flags & kPackV2LayerFlagMinimap) == 0) continue;
             const float rx = mc->mm_pts[i * 2];
             const float ry = mc->mm_pts[i * 2 + 1];
+            const double wx = rx * lm.info.units_per_px + lm.info.origin_x;
+            const double wy = ry * lm.info.units_per_px + lm.info.origin_y;
             if (hint != nullptr) {
-                const double wx = rx * lm.info.units_per_px + lm.info.origin_x;
-                const double wy = ry * lm.info.units_per_px + lm.info.origin_y;
                 if (std::abs(wx - hint->x) > pad || std::abs(wy - hint->y) > pad) continue;
             }
-            per_layer[lid].emplace_back(cv::Point2f(rx, ry), mc->mm_desc + static_cast<size_t>(i) * 128);
+            const bool surf = isSurfaceLayer(lm.info);
+            GroupKey gk = surf
+                ? GroupKey{true, 0, lm.info.space, static_cast<int64_t>(std::llround(lm.info.units_per_px * 1000.0))}
+                : GroupKey{false, lid, {}, 0};
+            auto& gf = per_group[gk];
+            gf.active_lids.insert(lid);
+            if (surf) {
+                const auto& sm = surface_meta.at(gk);
+                const float mx = (sm.all_lids.size() == 1)
+                    ? rx
+                    : static_cast<float>((wx - sm.base_ox) / sm.upp);
+                const float my = (sm.all_lids.size() == 1)
+                    ? ry
+                    : static_cast<float>((wy - sm.base_oy) / sm.upp);
+                gf.rfeats.emplace_back(cv::Point2f(mx, my), mc->mm_desc + static_cast<size_t>(i) * 128);
+            } else {
+                gf.rfeats.emplace_back(cv::Point2f(rx, ry), mc->mm_desc + static_cast<size_t>(i) * 128);
+            }
             if (stats) ++stats->ref_features_checked;
         }
     }
 
-    for (const auto& [lid, rfeats] : per_layer) {
+    for (const auto& [gk, gf] : per_group) {
+        const auto& rfeats = gf.rfeats;
         if (rfeats.size() < 6) continue;
-        if (stats) ++stats->layers_checked;
-        const auto& lm = impl_->layers[lid];
+        if (stats) stats->layers_checked += static_cast<int>(gf.active_lids.size());
+        const double upp = gk.is_surface ? surface_meta.at(gk).upp : impl_->layers[gk.lid].info.units_per_px;
+        const double base_ox = gk.is_surface ? surface_meta.at(gk).base_ox : impl_->layers[gk.lid].info.origin_x;
+        const double base_oy = gk.is_surface ? surface_meta.at(gk).base_oy : impl_->layers[gk.lid].info.origin_y;
+        const std::string& space = gk.is_surface ? surface_meta.at(gk).space : impl_->layers[gk.lid].info.space;
+
         std::vector<MatchItem> good;
         matchMinimapLayerU8_128(q_u8.data(), n_q, rfeats, good);
         if (good.size() < 6) continue;
@@ -2308,8 +2377,8 @@ void PackV2::findMinimapCandidates(
             const auto& rp = rfeats[m.r].first;
             const auto qk = std::make_pair(static_cast<int>(std::llround(qp.x * 2.0f)),
                                            static_cast<int>(std::llround(qp.y * 2.0f)));
-            const auto rk = std::make_pair(static_cast<int>(std::llround(rp.x * lm.info.units_per_px * 2.0)),
-                                           static_cast<int>(std::llround(rp.y * lm.info.units_per_px * 2.0)));
+            const auto rk = std::make_pair(static_cast<int>(std::llround(rp.x * upp * 2.0)),
+                                           static_cast<int>(std::llround(rp.y * upp * 2.0)));
             if (used_q.insert(qk).second && used_r.insert(rk).second) {
                 src.push_back(qp);
                 dst.push_back(rp);
@@ -2333,7 +2402,7 @@ void PackV2::findMinimapCandidates(
         const double m10 = M.at<double>(1, 0), m11 = M.at<double>(1, 1), m12 = M.at<double>(1, 2);
         const double size = std::hypot(m00, m10);
         if (!std::isfinite(size) || size < 1e-6) continue;
-        const double scale = 1.0 / (size * lm.info.units_per_px);
+        const double scale = 1.0 / (size * upp);
         const double rotation = std::atan2(m10, m00) * (180.0 / CV_PI);
         if (std::abs(rotation) > 2.0 || !(scale / unit_scale >= 0.8 && scale / unit_scale <= 3.4)) {
             continue;
@@ -2353,14 +2422,39 @@ void PackV2::findMinimapCandidates(
 
         const double center_rx = m00 * mm.lx + m01 * mm.ly + m02;
         const double center_ry = m10 * mm.lx + m11 * mm.ly + m12;
-        const double wx = center_rx * lm.info.units_per_px + lm.info.origin_x;
-        const double wy = center_ry * lm.info.units_per_px + lm.info.origin_y;
+        const double wx = center_rx * upp + base_ox;
+        const double wy = center_ry * upp + base_oy;
         if (hint != nullptr && std::hypot(wx - hint->x, wy - hint->y) > radius) continue;
 
-        // Support & gates via layer context thumbnail
+        // Support & gates via layer context thumbnail(s)
         cv::Mat projected;
-        cv::warpAffine(lm.thumbContextMat(), projected, lm.scaledMatrixForThumb(M),
-                       mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+        if (!gk.is_surface || surface_meta.at(gk).all_lids.size() == 1) {
+            const uint16_t single_lid = gk.is_surface ? surface_meta.at(gk).all_lids[0] : gk.lid;
+            const auto& lm = impl_->layers[single_lid];
+            cv::warpAffine(lm.thumbContextMat(), projected, lm.scaledMatrixForThumb(M),
+                           mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+        } else {
+            projected = cv::Mat::zeros(mm.gray.size(), CV_8UC1);
+            const double r_world = 0.75 * std::hypot(mm.gray.cols, mm.gray.rows) / std::max(scale, 1e-6);
+            for (uint16_t lid : surface_meta.at(gk).all_lids) {
+                const auto& lm = impl_->layers[lid];
+                const double lx0 = lm.info.origin_x;
+                const double ly0 = lm.info.origin_y;
+                const double lx1 = lx0 + lm.info.width * lm.info.units_per_px;
+                const double ly1 = ly0 + lm.info.height * lm.info.units_per_px;
+                if (wx + r_world < lx0 || wx - r_world > lx1 ||
+                    wy + r_world < ly0 || wy - r_world > ly1) {
+                    continue;
+                }
+                cv::Mat M_tile = M.clone();
+                M_tile.at<double>(0, 2) -= (lm.info.origin_x - base_ox) / upp;
+                M_tile.at<double>(1, 2) -= (lm.info.origin_y - base_oy) / upp;
+                cv::Mat tile_proj;
+                cv::warpAffine(lm.thumbContextMat(), tile_proj, lm.scaledMatrixForThumb(M_tile),
+                               mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
+                cv::bitwise_or(projected, tile_proj, projected);
+            }
+        }
         cv::Mat scene = cv::Mat::zeros(mm.gray.size(), CV_8UC1);
         for (int y = 0; y < scene.rows; ++y) {
             const uchar* p_row = projected.ptr<uchar>(y);
@@ -2401,7 +2495,7 @@ void PackV2::findMinimapCandidates(
         }
 
         PositionFix fix;
-        fix.space = lm.info.space;
+        fix.space = space;
         fix.x = wx;
         fix.y = wy;
         fix.scale = scale;
@@ -2421,6 +2515,8 @@ LayerDecision PackV2::classifyMinimapLayer(
 ) const {
     if (!isValid()) return LayerDecision{};
     std::vector<const LayerMeta*> available;
+    const LayerMeta* best_surface = nullptr;
+    double best_surface_margin = -1.0;
     for (const auto& lm : impl_->layers) {
         if ((lm.info.flags & kPackV2LayerFlagMinimap) == 0 || lm.info.space != fix.space) continue;
         const double mx0 = lm.info.origin_x;
@@ -2428,8 +2524,24 @@ LayerDecision PackV2::classifyMinimapLayer(
         const double mx1 = mx0 + lm.info.width * lm.info.units_per_px;
         const double my1 = my0 + lm.info.height * lm.info.units_per_px;
         if (fix.x >= mx0 && fix.x <= mx1 && fix.y >= my0 && fix.y <= my1) {
-            available.push_back(&lm);
+            if (lm.info.id.rfind("surface_", 0) == 0) {
+                const double margin = std::min({fix.x - mx0, mx1 - fix.x, fix.y - my0, my1 - fix.y});
+                const bool better = (best_surface == nullptr) ||
+                    (lm.info.units_per_px < best_surface->info.units_per_px - 1e-6) ||
+                    (std::abs(lm.info.units_per_px - best_surface->info.units_per_px) <= 1e-6 &&
+                     (margin > best_surface_margin + 1e-6 ||
+                      (std::abs(margin - best_surface_margin) <= 1e-6 && lm.info.id < best_surface->info.id)));
+                if (better) {
+                    best_surface = &lm;
+                    best_surface_margin = margin;
+                }
+            } else {
+                available.push_back(&lm);
+            }
         }
+    }
+    if (best_surface != nullptr) {
+        available.push_back(best_surface);
     }
     if (available.empty()) {
         LayerDecision d;
