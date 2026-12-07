@@ -940,7 +940,15 @@ class CaptureService : Service() {
                                                 ((frame.bytes[i + 1].toInt() and 255) shl 8) or (frame.bytes[i + 2].toInt() and 255)
                                         }
                                     val layerDecision = BigMapLayerDetector.fuse(uiLayer, decoded.contentLayer)
-                                    Log.d(TAG, "BigMapV2 layer=$layerDecision mode=$screenMode phase=${decoded.phase} version=${decoded.version}")
+                                    val cl = decoded.contentLayer
+                                    Log.d(TAG, "BigMapV2 layer=$layerDecision mode=$screenMode phase=${decoded.phase} version=${decoded.version} " +
+                                        "uiLayer=${uiLayer.mode} cppLayer=${cl?.mode ?: "none"} cppLatched=${cl?.confirmed ?: false} " +
+                                        "layerScore=${String.format(Locale.US, "%.3f", cl?.score ?: 0.0)} " +
+                                        "layerMargin=${String.format(Locale.US, "%.3f", cl?.margin ?: 0.0)} " +
+                                        "layerInRatio=${String.format(Locale.US, "%.3f", cl?.inRatio ?: 0.0)} " +
+                                        "layerNcc=${String.format(Locale.US, "%.3f", cl?.ncc ?: 0.0)} " +
+                                        "layerSurf=${String.format(Locale.US, "%.3f", cl?.surfScore ?: 0.0)} " +
+                                        "layerMs=${String.format(Locale.US, "%.1f", cl?.classifyMs ?: 0.0)}")
                                     val pubStart = SystemClock.elapsedRealtime()
                                     val candidateState = LiveTrackingState(enabled = true, status = "paused",
                                         message = when {

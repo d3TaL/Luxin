@@ -8,6 +8,7 @@
 #include <optional>
 #include <numeric>
 #include <random>
+#include <string_view>
 #include <opencv2/features2d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
@@ -627,6 +628,8 @@ struct BigMapMotionSession::State {
     struct LayerLatchState {
         bool has_last = false;
         bool confirmed = false;
+        bool has_unknown = false;
+        bool was_static = false;
         std::string space;
         std::string mode;
         std::string layer_id;
@@ -635,6 +638,8 @@ struct BigMapMotionSession::State {
         void reset() {
             has_last = false;
             confirmed = false;
+            has_unknown = false;
+            was_static = false;
             space.clear();
             mode.clear();
             layer_id.clear();
@@ -1098,13 +1103,27 @@ struct BigMapMotionSession::State {
             first_failure = -1;
         }
         if (pack_v2 && pack_v2->isValid()) {
-            const bool can_reuse = layer_latch.confirmed &&
+            const bool is_static = (out.step.reason != nullptr &&
+                                    std::string_view(out.step.reason) == "static_pixels");
+            const bool changed_from_static = layer_latch.was_static && !is_static;
+            const int64_t age_ns = (ts > layer_latch.ts_ns && layer_latch.ts_ns >= 0) ? (ts - layer_latch.ts_ns) : -1;
+            const int64_t confirmed_ttl_ns = is_static ? 500000000LL : 150000000LL;
+            const bool can_reuse_confirmed = !changed_from_static &&
+                layer_latch.confirmed &&
                 layer_latch.space == r.geometry.space &&
-                ts > layer_latch.ts_ns &&
-                (ts - layer_latch.ts_ns) < 150000000LL;
-            if (can_reuse) {
+                age_ns >= 0 && age_ns < confirmed_ttl_ns;
+            const bool can_reuse_unknown = is_static &&
+                layer_latch.has_unknown &&
+                layer_latch.space == r.geometry.space &&
+                age_ns >= 0 && age_ns < 500000000LL;
+            if (can_reuse_confirmed) {
                 out.content_layer = layer_latch.last_cls;
                 out.content_layer_confirmed = true;
+                layer_latch.was_static = is_static;
+            } else if (can_reuse_unknown) {
+                out.content_layer = layer_latch.last_cls;
+                out.content_layer_confirmed = false;
+                layer_latch.was_static = true;
             } else {
                 const auto t_lc0 = Clock::now();
                 auto cls = pack_v2->classifyBigMapLayer(gray, e.size, r.geometry, out.clip_right_px);
@@ -1118,6 +1137,8 @@ struct BigMapMotionSession::State {
                         (ts - layer_latch.ts_ns) <= 2000000000LL;
                     layer_latch.has_last = true;
                     layer_latch.confirmed = confirmed;
+                    layer_latch.has_unknown = false;
+                    layer_latch.was_static = is_static;
                     layer_latch.space = r.geometry.space;
                     layer_latch.mode = cls.mode;
                     layer_latch.layer_id = cls.layer_id;
@@ -1127,6 +1148,11 @@ struct BigMapMotionSession::State {
                     out.content_layer_confirmed = confirmed;
                 } else {
                     layer_latch.reset();
+                    layer_latch.has_unknown = true;
+                    layer_latch.was_static = is_static;
+                    layer_latch.space = r.geometry.space;
+                    layer_latch.last_cls = cls;
+                    layer_latch.ts_ns = ts;
                     out.content_layer = std::move(cls);
                     out.content_layer_confirmed = false;
                 }

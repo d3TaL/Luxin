@@ -35,15 +35,17 @@ internal object TrackingLogFilter {
         "opt", "clang", "schemaVersion", "layers", "chunks", "bmFeatures",
         "localRefs", "globalRefs", "refFeatures", "houghHyps", "chunkGatherMs", "verifyMatchMs", "verifyMaskMs",
         "featuresMs", "matchMs",
+        "layerScore", "layerMargin", "layerInRatio", "layerNcc", "layerSurf", "layerMs",
         "ageAtDrawMs", "ageAtDrawP95Ms", "dtMs", "predictedDraws", "disabledDraws", "invalidAgeDraws", "noPoseDraws", "nonMotionDraws", "measuredDraws", "dampedDraws"
     )
-    private val booleanKeys = setOf("visibility", "resetBigMap", "resetAll", "obsolete", "blocked", "geometry", "extrapolated")
+    private val booleanKeys = setOf("visibility", "resetBigMap", "resetAll", "obsolete", "blocked", "geometry", "extrapolated", "cppLatched")
     private val enumKeys = setOf("stage", "phase", "mode", "reset", "reason", "follow", "settle",
-        "outcome", "pixelOutcome", "refresh", "waiting", "screen", "lifecycle", "invalidate", "latchReason", "absReason", "searchMode", "clock", "sample")
+        "outcome", "pixelOutcome", "refresh", "waiting", "screen", "lifecycle", "invalidate", "latchReason", "absReason", "searchMode", "clock", "sample",
+        "uiLayer", "cppLayer")
     private val enumValues = setOf(
         "none", "begin", "before_absolute", "return", "native_return", "checked", "publish",
         "publish_dropped", "error", "reset", "tracking", "confirming", "moving", "acquiring",
-        "rejected", "found", "ambiguous", "unknown", "big_map", "big_map_pending", "minimap", "stale",
+        "rejected", "found", "ambiguous", "unknown", "surface", "layer", "big_map", "big_map_pending", "minimap", "stale",
         "absolute", "not_attempted", "accepted", "insufficient_descriptors", "insufficient_matches",
         "invalid_transform", "scale_bounds", "rotation_bounds", "insufficient_inliers", "inlier_ratio",
         "grid_support", "reprojection_error", "hull_support", "invalid_comparison_mask", "overlap",

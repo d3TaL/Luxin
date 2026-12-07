@@ -3286,6 +3286,9 @@ BigMapLayerClassification PackV2::classifyBigMapLayer(
     const double m_surf = top.score - top.surf_score;
     out.score = top.score;
     out.margin = std::min(m_run, m_surf);
+    out.in_ratio = top.in_ratio;
+    out.ncc = top.ncc_r;
+    out.surf_score = top.surf_score;
 
     if (top.in_ratio >= 0.68 && top.ncc_r >= 0.55 && m_surf >= 0.02 && m_run >= 0.03) {
         out.mode = "layer";

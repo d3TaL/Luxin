@@ -96,7 +96,7 @@ class BigMapGeometryVersionTest {
     }
 
     @Test fun contentLayerDecodesOnTrackingV2Only() {
-        val withLayer = fields + ""","contentLayer":{"mode":"layer","layerId":"UG1","layerName":"Пещера","isSurface":false,"confirmed":true,"score":0.8,"margin":0.3}"""
+        val withLayer = fields + ""","contentLayer":{"mode":"layer","layerId":"UG1","layerName":"Пещера","isSurface":false,"confirmed":true,"score":0.8,"margin":0.3,"inRatio":0.92,"ncc":0.78,"surfScore":0.25,"classifyMs":9.5}"""
         val tracking = BigMapGeometryDecoder.decodeLiveV2(live("tracking", withLayer))
         val cl = requireNotNull(tracking.contentLayer)
         assertEquals("layer", cl.mode)
@@ -104,6 +104,10 @@ class BigMapGeometryVersionTest {
         assertEquals("Пещера", cl.layerName)
         assertFalse(cl.isSurface)
         assertTrue(cl.confirmed)
+        assertEquals(0.92, cl.inRatio, 1e-6)
+        assertEquals(0.78, cl.ncc, 1e-6)
+        assertEquals(0.25, cl.surfScore, 1e-6)
+        assertEquals(9.5, cl.classifyMs, 1e-6)
 
         val moving = BigMapGeometryDecoder.decodeLiveV2(
             live("moving", withLayer).replace("\"version\":2", "\"version\":2,\"measuredMotion\":true")

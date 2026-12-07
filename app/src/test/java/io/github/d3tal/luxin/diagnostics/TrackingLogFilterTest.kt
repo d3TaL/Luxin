@@ -131,9 +131,16 @@ class TrackingLogFilterTest {
 
         val confirmed = TrackingLogFilter.sanitize(capture("BigMapV2 layer=LayerDecision(layerId=ARAUMI_RUIN_UG1, " +
             "isSurface=false, mode=layer, reason=confirmed, confirmed=true, layerName=Secret Floor) " +
-            "mode=big_map phase=tracking version=2"), pid)!!
+            "mode=big_map phase=tracking version=2 uiLayer=layer cppLayer=layer cppLatched=true " +
+            "layerScore=0.712 layerMargin=0.145 layerInRatio=0.910 layerNcc=0.812 layerSurf=0.220 layerMs=11.4"), pid)!!
         assertTrue(confirmed.contains("layerConfirmed=true"))
+        assertTrue(confirmed.contains("uiLayer=layer") && confirmed.contains("cppLayer=layer") && confirmed.contains("cppLatched=true"))
+        assertTrue(confirmed.contains("layerScore=0.712") && confirmed.contains("layerMargin=0.145"))
+        assertTrue(confirmed.contains("layerInRatio=0.910") && confirmed.contains("layerNcc=0.812") && confirmed.contains("layerSurf=0.220") && confirmed.contains("layerMs=11.4"))
         assertFalse(confirmed.contains("ARAUMI") || confirmed.contains("Secret"))
+
+        val unsafeUi = TrackingLogFilter.sanitize(capture("BigMapV2 mode=big_map uiLayer=ARAUMI_UG1 cppLayer=secret layerScore=bad"), pid)!!
+        assertFalse(unsafeUi.contains("uiLayer=") || unsafeUi.contains("cppLayer=") || unsafeUi.contains("layerScore="))
     }
 
     @Test

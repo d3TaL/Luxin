@@ -151,7 +151,11 @@ data class NativeContentLayer(
     val isSurface: Boolean = false,
     val confirmed: Boolean = false,
     val score: Double = 0.0,
-    val margin: Double = 0.0
+    val margin: Double = 0.0,
+    val inRatio: Double = 0.0,
+    val ncc: Double = 0.0,
+    val surfScore: Double = 0.0,
+    val classifyMs: Double = 0.0
 )
 
 @Serializable

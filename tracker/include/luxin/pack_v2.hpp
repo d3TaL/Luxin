@@ -151,6 +151,9 @@ struct BigMapLayerClassification {
     bool is_surface = false;
     double score = 0.0;
     double margin = 0.0;
+    double in_ratio = 0.0;
+    double ncc = 0.0;
+    double surf_score = 0.0;
     std::string reason;
 };
 

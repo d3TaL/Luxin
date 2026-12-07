@@ -303,7 +303,11 @@ static jstring motionUpdate(
                    <<",\"isSurface\":"<<(stats.content_layer.is_surface ? "true" : "false")
                    <<",\"confirmed\":"<<(stats.content_layer_confirmed ? "true" : "false")
                    <<",\"score\":"<<stats.content_layer.score
-                   <<",\"margin\":"<<stats.content_layer.margin<<'}';
+                   <<",\"margin\":"<<stats.content_layer.margin
+                   <<",\"inRatio\":"<<stats.content_layer.in_ratio
+                   <<",\"ncc\":"<<stats.content_layer.ncc
+                   <<",\"surfScore\":"<<stats.content_layer.surf_score
+                   <<",\"classifyMs\":"<<stats.layer_classify_ms<<'}';
             }
             if(debug_points) {
                 out<<",\"framePoints\":["; bool first=true;
