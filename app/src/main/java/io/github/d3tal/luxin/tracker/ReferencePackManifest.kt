@@ -34,7 +34,7 @@ internal object ReferencePackRules {
     const val MANIFEST = "manifest.json"
     const val MAX_MANIFEST_BYTES = 1024 * 1024
     const val MAX_ENTRIES = 512
-    const val MAX_BYTES = 256L * 1024 * 1024
+    const val MAX_BYTES = 384L * 1024 * 1024
     const val MAX_LAYER_PIXELS = 4_000_000L
     const val MAX_TOTAL_PIXELS = 32_000_000L
     const val MAX_V2_LAYERS = 1024

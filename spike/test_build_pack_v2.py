@@ -69,6 +69,18 @@ class BuildPackV2Test(unittest.TestCase):
                 self.assertEqual(hdr[5], 3)  # num_layers
                 self.assertEqual(hdr[6], summary["num_chunks"])
                 self.assertEqual(hdr[24], len(idx_bytes))  # total_file_size
+                self.assertTrue(summary["has_mm_ivf"])
+                self.assertEqual(hdr[10] & builder.INDEX_FLAG_HAS_MM_IVF, builder.INDEX_FLAG_HAS_MM_IVF)
+                mm_ivf_off, mm_ivf_sz = hdr[25], hdr[26]
+                self.assertGreater(mm_ivf_off, 0)
+                self.assertGreater(mm_ivf_sz, 96)
+                self.assertEqual(mm_ivf_off % 64, 0)
+                self.assertEqual(mm_ivf_off + mm_ivf_sz, len(idx_bytes))
+                mhdr = struct.unpack_from(builder.MM_IVF_HEADER_FMT, idx_bytes, mm_ivf_off)
+                self.assertEqual(mhdr[0], builder.MM_IVF_MAGIC)
+                self.assertEqual(mhdr[1], 64)
+                self.assertEqual(mhdr[2], summary["mm_ivf_nlist"])
+                self.assertEqual(mhdr[3], summary["num_mm_features"])
 
                 for cname in manifest["chunks"]:
                     cbytes = zf.read(cname)
@@ -76,6 +88,25 @@ class BuildPackV2Test(unittest.TestCase):
                     self.assertEqual(chdr[0], builder.CHUNK_MAGIC)
                     self.assertEqual(chdr[1], builder.BINARY_VERSION)
                     self.assertEqual(chdr[19], len(cbytes))
+
+    def test_can_disable_mm_ivf_for_legacy_format(self):
+        layers = [
+            builder.LayerInput(self._make_textured_layer("l1", "twt702", 0.0, 0.0, 2.0, seed=5),
+                               builder.LAYER_FLAG_BIGMAP | builder.LAYER_FLAG_MINIMAP),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out_zip = Path(td) / "no-ivf-v2.zip"
+            summary = builder.build_pack_v2(
+                layers, out_zip, pack_id="no-ivf", pack_title="No IVF",
+                nlist=8, thumb_max_side=64, build_mm_ivf=False
+            )
+            self.assertFalse(summary["has_mm_ivf"])
+            self.assertEqual(summary["mm_ivf_bytes"], 0)
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                hdr = struct.unpack_from(builder.INDEX_HEADER_FMT, zf.read("index_v2.bin"), 0)
+                self.assertEqual(hdr[10], 0)
+                self.assertEqual(hdr[25], 0)
+                self.assertEqual(hdr[26], 0)
 
     def test_prunes_coarse_surface_mm_inside_finer_union_keeping_outer_band(self):
         # Coarse surface_z11 tile covers [0..3200] x [0..3200] at upp=4.0 (800x800 px)

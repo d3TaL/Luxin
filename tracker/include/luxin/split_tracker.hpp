@@ -85,6 +85,7 @@ struct PositionFix {
     int inliers = 0;
     double error_px = 0.0;
     double score = 0.0;
+    bool matched_surface = false;
 };
 
 enum class ReferenceFeatureSpace {

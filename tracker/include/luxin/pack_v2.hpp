@@ -15,6 +15,24 @@ namespace luxin {
 constexpr uint32_t kPackV2BinaryVersion = 1;
 constexpr uint32_t kPackV2LayerFlagBigMap = 1u << 0;
 constexpr uint32_t kPackV2LayerFlagMinimap = 1u << 1;
+constexpr uint32_t kPackV2IndexFlagHasMmIvf = 1u << 0;
+
+struct MmIvfHeaderV2 {
+    char magic[8];           // "LXNMMIVF"
+    uint32_t pca_dim;        // 64
+    uint32_t nlist;          // coarse IVF list count
+    uint32_t num_mm_features;
+    float q_scale;
+    uint64_t pca_mean_off;   // float32[128]
+    uint64_t pca_comp_off;   // float32[pca_dim * 128]
+    uint64_t centroids_off;  // float32[nlist * pca_dim]
+    uint64_t offsets_off;    // uint32[nlist + 1]
+    uint64_t world_xy_off;   // float32[num_mm * 2] (world wx, wy)
+    uint64_t layers_off;     // uint16[num_mm]
+    uint64_t desc_off;       // int8[num_mm * pca_dim]
+    uint64_t reserved[2];
+};
+static_assert(sizeof(MmIvfHeaderV2) == 96, "MmIvfHeaderV2 must be 96 bytes");
 
 struct IndexV2Header {
     char magic[8];
@@ -141,6 +159,7 @@ public:
     PackV2& operator=(const PackV2&) = delete;
 
     bool isValid() const;
+    bool hasMinimapIvf() const;
     size_t layerCount() const;
     size_t chunkCount() const;
     size_t totalBigMapFeatures() const;
@@ -172,7 +191,8 @@ public:
     LayerDecision classifyMinimapLayer(
         const MinimapCrop& mm,
         const PositionFix& fix,
-        const SplitGates& gates
+        const SplitGates& gates,
+        bool prefer_surface_from_match = false
     ) const;
 
 private:
@@ -218,6 +238,7 @@ private:
     PositionFix bigmap_hint_;
     double bigmap_hint_radius_ = 0.0;
     double bigmap_hint_t_ = 0.0;
+    int bigmap_hint_misses_ = 0;
     bool has_pending_ = false;
     PositionFix pending_;
     double pending_t_ = 0.0;

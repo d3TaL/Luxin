@@ -1263,6 +1263,21 @@ struct PackV2::Impl {
     const int8_t* ivf_desc = nullptr;    // [num_bm * 64]
     std::vector<int32_t> ivf_n2;         // precomputed norm2I8_64 [num_bm]
 
+    // Optional minimap global IVF index (kPackV2IndexFlagHasMmIvf)
+    bool has_mm_ivf = false;
+    MmIvfHeaderV2 mm_ivf_header {};
+    cv::Mat mm_pca_mean;        // (1, 128) CV_32F
+    cv::Mat mm_pca_comp_t;      // (128, 64) CV_32F
+    cv::Mat mm_ivf_centroids;   // (nlist, 64) CV_32F
+    std::vector<float> mm_ivf_centroid_n2;
+    const uint32_t* mm_ivf_offsets = nullptr;
+    const float* mm_ivf_world_xy = nullptr; // [num_mm * 2]
+    const uint16_t* mm_ivf_layers = nullptr;
+    const int8_t* mm_ivf_desc = nullptr;    // [num_mm * 64]
+    std::vector<int32_t> mm_ivf_n2;         // precomputed norm2I8_64 [num_mm]
+    std::vector<std::string> unique_spaces;
+    std::vector<uint16_t> layer_space_idx;
+
     // Thread-safe cache for bigMapGeometryMask(frame.size())
     mutable std::mutex ui_mask_mutex;
     mutable cv::Size cached_ui_mask_size;
@@ -1369,6 +1384,49 @@ struct PackV2::Impl {
         cv::gemm(centered, pca_comp_t, 1.0, cv::Mat(), 0.0, out_pca_f32);
 
         const float q_scale = header.q_scale;
+        for (int r = 0; r < n; ++r) {
+            float* row = out_pca_f32.ptr<float>(r);
+            float norm2 = 0.0f;
+            for (int c = 0; c < 64; ++c) norm2 += row[c] * row[c];
+            const float inv_n = 1.0f / std::max(std::sqrt(norm2), 1e-12f);
+            int8_t* qrow = out_i8.data() + static_cast<size_t>(r) * 64;
+            int32_t qn2 = 0;
+            for (int c = 0; c < 64; ++c) {
+                const float v = row[c] * inv_n;
+                row[c] = v;
+                const int qi = std::clamp(static_cast<int>(std::lround(v * q_scale)), -127, 127);
+                qrow[c] = static_cast<int8_t>(qi);
+                qn2 += qi * qi;
+            }
+            out_n2[static_cast<size_t>(r)] = qn2;
+        }
+    }
+
+    // Project minimap RootSIFT (N, 128) -> L2-normalized PCA-64 float32 + quantized int8[64] + int32 squared norms
+    void projectMinimapQuery(
+        const cv::Mat& desc_128,
+        cv::Mat& out_pca_f32,
+        std::vector<int8_t>& out_i8,
+        std::vector<int32_t>& out_n2
+    ) const {
+        const int n = desc_128.rows;
+        out_pca_f32.create(n, 64, CV_32F);
+        out_i8.resize(static_cast<size_t>(n) * 64);
+        out_n2.resize(static_cast<size_t>(n));
+        if (n == 0) return;
+
+        cv::Mat centered(n, 128, CV_32F);
+        const float* mean_ptr = mm_pca_mean.ptr<float>(0);
+        for (int r = 0; r < n; ++r) {
+            const float* src = desc_128.ptr<float>(r);
+            float* dst = centered.ptr<float>(r);
+            for (int c = 0; c < 128; ++c) {
+                dst[c] = src[c] - mean_ptr[c];
+            }
+        }
+        cv::gemm(centered, mm_pca_comp_t, 1.0, cv::Mat(), 0.0, out_pca_f32);
+
+        const float q_scale = mm_ivf_header.q_scale;
         for (int r = 0; r < n; ++r) {
             float* row = out_pca_f32.ptr<float>(r);
             float norm2 = 0.0f;
@@ -1763,10 +1821,85 @@ std::shared_ptr<PackV2> PackV2::open(const std::string& directory, const std::st
         impl->chunks.push_back(std::move(cm));
     }
 
+    // Optional minimap global IVF index (backward-compatible extension in reserved[0..1])
+    if ((h.flags & kPackV2IndexFlagHasMmIvf) != 0) {
+        const uint64_t mm_off = h.reserved[0];
+        const uint64_t mm_sz = h.reserved[1];
+        if (!checkAligned(mm_off, 8) || mm_sz < sizeof(MmIvfHeaderV2) || !checkRange(mm_off, mm_sz, total)) {
+            return nullptr;
+        }
+        MmIvfHeaderV2 mh {};
+        std::memcpy(&mh, base + mm_off, sizeof(MmIvfHeaderV2));
+        if (std::memcmp(mh.magic, "LXNMMIVF", 8) != 0 ||
+            mh.pca_dim != 64 || mh.nlist == 0 || mh.num_mm_features == 0 ||
+            !std::isfinite(mh.q_scale) || mh.q_scale <= 0.0f) {
+            return nullptr;
+        }
+        const uint64_t mnlist = mh.nlist;
+        const uint64_t n_mm = mh.num_mm_features;
+        if (!checkAligned(mh.pca_mean_off, 4) || !checkRange(mh.pca_mean_off, 128ULL * 4, total) ||
+            !checkAligned(mh.pca_comp_off, 4) || !checkRange(mh.pca_comp_off, 64ULL * 128ULL * 4, total) ||
+            !checkAligned(mh.centroids_off, 4) || !checkRange(mh.centroids_off, mnlist * 64ULL * 4, total) ||
+            !checkAligned(mh.offsets_off, 4) || !checkRange(mh.offsets_off, (mnlist + 1) * 4, total) ||
+            !checkAligned(mh.world_xy_off, 4) || !checkRange(mh.world_xy_off, n_mm * 8ULL, total) ||
+            !checkAligned(mh.layers_off, 2) || !checkRange(mh.layers_off, n_mm * 2ULL, total) ||
+            !checkRange(mh.desc_off, n_mm * 64ULL, total)) {
+            return nullptr;
+        }
+        const uint32_t* moffs = reinterpret_cast<const uint32_t*>(base + mh.offsets_off);
+        if (moffs[0] != 0 || moffs[mnlist] != mh.num_mm_features) return nullptr;
+        for (uint32_t i = 0; i < mh.nlist; ++i) {
+            if (moffs[i] > moffs[i + 1]) return nullptr;
+        }
+        const uint16_t* mlays = reinterpret_cast<const uint16_t*>(base + mh.layers_off);
+        for (uint32_t i = 0; i < mh.num_mm_features; ++i) {
+            if (mlays[i] >= h.num_layers) return nullptr;
+        }
+        impl->has_mm_ivf = true;
+        impl->mm_ivf_header = mh;
+        impl->mm_pca_mean = cv::Mat(1, 128, CV_32F, const_cast<uint8_t*>(base + mh.pca_mean_off)).clone();
+        cv::Mat mpca_comp(64, 128, CV_32F, const_cast<uint8_t*>(base + mh.pca_comp_off));
+        impl->mm_pca_comp_t = mpca_comp.t();
+        impl->mm_ivf_centroids = cv::Mat(static_cast<int>(mh.nlist), 64, CV_32F,
+                                         const_cast<uint8_t*>(base + mh.centroids_off));
+        impl->mm_ivf_centroid_n2.resize(mh.nlist);
+        for (uint32_t c = 0; c < mh.nlist; ++c) {
+            const float* cp = impl->mm_ivf_centroids.ptr<float>(static_cast<int>(c));
+            float n2 = 0.0f;
+            for (int d = 0; d < 64; ++d) n2 += cp[d] * cp[d];
+            impl->mm_ivf_centroid_n2[c] = n2;
+        }
+        impl->mm_ivf_offsets = moffs;
+        impl->mm_ivf_world_xy = reinterpret_cast<const float*>(base + mh.world_xy_off);
+        impl->mm_ivf_layers = mlays;
+        impl->mm_ivf_desc = reinterpret_cast<const int8_t*>(base + mh.desc_off);
+        impl->mm_ivf_n2.resize(mh.num_mm_features);
+        for (uint32_t i = 0; i < mh.num_mm_features; ++i) {
+            impl->mm_ivf_n2[i] = norm2I8_64(impl->mm_ivf_desc + static_cast<size_t>(i) * 64);
+        }
+    }
+
+    // Build compact space index table for fast integer spatial hashing
+    std::unordered_map<std::string, uint16_t> space_to_idx;
+    impl->layer_space_idx.resize(impl->layers.size(), 0);
+    for (size_t lid = 0; lid < impl->layers.size(); ++lid) {
+        const auto& sp = impl->layers[lid].info.space;
+        auto it = space_to_idx.find(sp);
+        if (it == space_to_idx.end()) {
+            const uint16_t idx = static_cast<uint16_t>(impl->unique_spaces.size());
+            space_to_idx.emplace(sp, idx);
+            impl->unique_spaces.push_back(sp);
+            impl->layer_space_idx[lid] = idx;
+        } else {
+            impl->layer_space_idx[lid] = it->second;
+        }
+    }
+
     return std::shared_ptr<PackV2>(new PackV2(std::move(impl)));
 }
 
 bool PackV2::isValid() const { return impl_ != nullptr && !impl_->layers.empty(); }
+bool PackV2::hasMinimapIvf() const { return isValid() && impl_->has_mm_ivf; }
 size_t PackV2::layerCount() const { return impl_ ? impl_->layers.size() : 0; }
 size_t PackV2::chunkCount() const { return impl_ ? impl_->chunks.size() : 0; }
 size_t PackV2::totalBigMapFeatures() const { return impl_ ? impl_->header.num_bm_features : 0; }
@@ -1860,6 +1993,19 @@ BigMapGeometry PackV2::registerBigMap(
             const double mask_before = stats ? stats->verify_mask_ms : 0.0;
             std::vector<VerifiedCand> local_cands;
             int local_checked = 0;
+            // Prioritize the layer class matching the current big-map session (surface vs underground)
+            // so viewing a surface viewport never wastes 200ms scanning 100 underground caves inside it.
+            bool prefer_underground = false;
+            if (!hint->preferred_reference.empty()) {
+                for (const auto& lm : impl_->layers) {
+                    if (lm.info.space == hint->space && lm.info.name == hint->preferred_reference) {
+                        prefer_underground = (lm.info.id.rfind("surface_", 0) != 0);
+                        break;
+                    }
+                }
+            }
+            std::vector<uint16_t> pass1_lids;
+            std::vector<uint16_t> pass2_lids;
             for (uint16_t lid = 0; lid < impl_->layers.size(); ++lid) {
                 const auto& lm = impl_->layers[lid];
                 if ((lm.info.flags & kPackV2LayerFlagBigMap) == 0 || lm.info.space != hint->space) {
@@ -1873,16 +2019,37 @@ BigMapGeometry PackV2::registerBigMap(
                     ly1 < hint->center_y - win_hy || ly0 > hint->center_y + win_hy) {
                     continue;
                 }
-                ++local_checked;
-                BigMapGeometry g;
-                double sc = 0.0;
-                if (impl_->verifyLayerFromChunks(
-                        lid, q_pts, q_i8, q_n2, frame.size(), ui_mask, timestamp_seconds, unit_scale,
-                        hint->center_x - win_hx, hint->center_y - win_hy,
-                        hint->center_x + win_hx, hint->center_y + win_hy,
-                        min_r, max_r, g, sc, stats)) {
-                    local_cands.push_back({std::move(g), sc});
+                const bool is_surf = (lm.info.id.rfind("surface_", 0) == 0);
+                const bool center_inside =
+                    (hint->center_x >= lx0 && hint->center_x <= lx1 &&
+                     hint->center_y >= ly0 && hint->center_y <= ly1);
+                if (!prefer_underground) {
+                    if (is_surf) pass1_lids.push_back(lid);
+                    else if (center_inside) pass2_lids.push_back(lid);
+                } else {
+                    if (!is_surf && center_inside) pass1_lids.push_back(lid);
+                    else if (is_surf) pass2_lids.push_back(lid);
                 }
+            }
+            auto runPass = [&](const std::vector<uint16_t>& lids) {
+                for (uint16_t lid : lids) {
+                    ++local_checked;
+                    BigMapGeometry g;
+                    double sc = 0.0;
+                    if (impl_->verifyLayerFromChunks(
+                            lid, q_pts, q_i8, q_n2, frame.size(), ui_mask, timestamp_seconds, unit_scale,
+                            hint->center_x - win_hx, hint->center_y - win_hy,
+                            hint->center_x + win_hx, hint->center_y + win_hy,
+                            min_r, max_r, g, sc, stats)) {
+                        local_cands.push_back({std::move(g), sc});
+                    }
+                }
+            };
+            runPass(pass1_lids);
+            auto loc_res = selectBest(local_cands);
+            if (loc_res.mode != "found" && !pass2_lids.empty()) {
+                runPass(pass2_lids);
+                loc_res = selectBest(local_cands);
             }
             const auto t_loc1 = PackClock::now();
             if (stats) {
@@ -1893,7 +2060,6 @@ BigMapGeometry PackV2::registerBigMap(
                 stats->matching_ms += std::max(0.0, local_total_ms - local_mask_ms);
                 stats->validation_ms += local_mask_ms;
             }
-            auto loc_res = selectBest(local_cands);
             if (loc_res.mode == "found") {
                 if (stats) stats->local_succeeded = true;
                 return loc_res;
@@ -2243,6 +2409,191 @@ void PackV2::findMinimapCandidates(
         return;
     }
 
+    // Fast global search via optional minimap PCA-64 int8 IVF -> 2D spatial voting -> Top-K lossless local verification.
+    if (hint == nullptr && impl_->has_mm_ivf && impl_->mm_ivf_header.num_mm_features > 0) {
+        const int total_q = static_cast<int>(query_points.size());
+        constexpr int kMaxVoteQueries = 512;
+        cv::Mat q_rs;
+        if (total_q <= kMaxVoteQueries) {
+            q_rs = query_descriptors_f32.clone();
+        } else {
+            q_rs.create(kMaxVoteQueries, 128, CV_32F);
+            for (int i = 0; i < kMaxVoteQueries; ++i) {
+                const int src_row = static_cast<int>((static_cast<int64_t>(i) * total_q) / kMaxVoteQueries);
+                std::memcpy(q_rs.ptr<float>(i), query_descriptors_f32.ptr<float>(src_row), 128 * sizeof(float));
+            }
+        }
+        convertToRootSift(q_rs);
+
+        cv::Mat q_pca_f32;
+        std::vector<int8_t> q_i8;
+        std::vector<int32_t> q_n2;
+        impl_->projectMinimapQuery(q_rs, q_pca_f32, q_i8, q_n2);
+
+        const uint32_t nlist = impl_->mm_ivf_header.nlist;
+        const int nprobe_eff = std::clamp(12, 1, static_cast<int>(nlist));
+        constexpr int kMmIvfTopK = 3;
+        const int n_vq = q_rs.rows;
+
+        cv::Mat coarse_dots;
+        cv::gemm(q_pca_f32, impl_->mm_ivf_centroids, 1.0, cv::Mat(), 0.0, coarse_dots, cv::GEMM_2_T);
+
+        std::vector<std::vector<int>> list_to_queries(nlist);
+        std::vector<std::pair<float, uint32_t>> c_scores(nlist);
+        for (int qi = 0; qi < n_vq; ++qi) {
+            const float* drow = coarse_dots.ptr<float>(qi);
+            for (uint32_t cid = 0; cid < nlist; ++cid) {
+                c_scores[cid] = {impl_->mm_ivf_centroid_n2[cid] - 2.0f * drow[cid], cid};
+            }
+            if (nprobe_eff < static_cast<int>(nlist)) {
+                std::nth_element(c_scores.begin(), c_scores.begin() + nprobe_eff, c_scores.end(),
+                                 [](const auto& a, const auto& b) { return a.first < b.first; });
+            }
+            for (int p = 0; p < nprobe_eff; ++p) {
+                list_to_queries[c_scores[p].second].push_back(qi);
+            }
+        }
+
+        std::vector<std::vector<AnnHit>> q_hits(n_vq);
+        for (int qi = 0; qi < n_vq; ++qi) q_hits[qi].reserve(static_cast<size_t>(kMmIvfTopK) * 2);
+        for (uint32_t cid = 0; cid < nlist; ++cid) {
+            const auto& qs = list_to_queries[cid];
+            if (qs.empty()) continue;
+            const uint32_t s = impl_->mm_ivf_offsets[cid];
+            const uint32_t e = impl_->mm_ivf_offsets[cid + 1];
+            if (e <= s) continue;
+            probeIvfList(
+                qs, q_i8.data(), q_n2.data(), impl_->mm_ivf_desc, impl_->mm_ivf_n2.data(),
+                s, e - s, kMmIvfTopK, q_hits);
+        }
+
+        struct VoteKey {
+            uint16_t sp;
+            int32_t bx;
+            int32_t by;
+            bool operator==(const VoteKey& o) const { return sp == o.sp && bx == o.bx && by == o.by; }
+        };
+        struct VoteKeyHash {
+            size_t operator()(const VoteKey& k) const {
+                uint64_t h = static_cast<uint64_t>(k.sp) * 0x9e3779b97f4a7c15ULL;
+                h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.bx)) * 0xbf58476d1ce4e5b9ULL;
+                h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.by)) * 0x94d049bb133111ebULL;
+                h ^= (h >> 33);
+                return static_cast<size_t>(h);
+            }
+        };
+        struct VoteAccum {
+            double w = 0.0;
+            double w_x = 0.0;
+            double w_y = 0.0;
+        };
+
+        constexpr double kCellUnits = 256.0;
+        std::unordered_map<VoteKey, VoteAccum, VoteKeyHash> vote_bins;
+        vote_bins.reserve(static_cast<size_t>(n_vq) * kMmIvfTopK * 2);
+        for (int qi = 0; qi < n_vq; ++qi) {
+            auto& hits = q_hits[qi];
+            if (hits.empty()) continue;
+            std::sort(hits.begin(), hits.end(), [](const AnnHit& a, const AnnHit& b) { return a.d2 < b.d2; });
+            for (size_t rank = 0; rank < hits.size(); ++rank) {
+                const uint32_t r_idx = hits[rank].idx;
+                const uint16_t lid = impl_->mm_ivf_layers[r_idx];
+                const uint16_t sp = impl_->layer_space_idx[lid];
+                const double wx = impl_->mm_ivf_world_xy[static_cast<size_t>(r_idx) * 2];
+                const double wy = impl_->mm_ivf_world_xy[static_cast<size_t>(r_idx) * 2 + 1];
+                const double w_base = 1.0 / (1.0 + static_cast<double>(rank));
+                const double bx_f = wx / kCellUnits;
+                const double by_f = wy / kCellUnits;
+                const int32_t bx0 = static_cast<int32_t>(std::floor(bx_f));
+                const int32_t by0 = static_cast<int32_t>(std::floor(by_f));
+                for (int32_t bx = bx0; bx <= bx0 + 1; ++bx) {
+                    const double fx = std::max(0.0, 1.0 - std::abs(bx_f - bx));
+                    if (fx <= 0.0) continue;
+                    for (int32_t by = by0; by <= by0 + 1; ++by) {
+                        const double fy = std::max(0.0, 1.0 - std::abs(by_f - by));
+                        const double weight = w_base * fx * fy;
+                        if (weight <= 0.0) continue;
+                        auto& acc = vote_bins[VoteKey{sp, bx, by}];
+                        acc.w += weight;
+                        acc.w_x += weight * wx;
+                        acc.w_y += weight * wy;
+                    }
+                }
+            }
+        }
+
+        std::vector<std::pair<VoteKey, VoteAccum>> sorted_bins(vote_bins.begin(), vote_bins.end());
+        std::sort(sorted_bins.begin(), sorted_bins.end(), [](const auto& a, const auto& b) {
+            if (a.second.w != b.second.w) return a.second.w > b.second.w;
+            if (a.first.sp != b.first.sp) return a.first.sp < b.first.sp;
+            if (a.first.bx != b.first.bx) return a.first.bx < b.first.bx;
+            return a.first.by < b.first.by;
+        });
+
+        struct SpatialPeak {
+            uint16_t sp = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double votes = 0.0;
+        };
+        std::vector<SpatialPeak> peaks;
+        constexpr size_t kMaxPeaks = 6;
+        constexpr double kNmsDist = 380.0;
+        for (const auto& [k, acc] : sorted_bins) {
+            if (peaks.size() >= kMaxPeaks || acc.w <= 0.0) break;
+            const double px = acc.w_x / acc.w;
+            const double py = acc.w_y / acc.w;
+            bool close = false;
+            for (const auto& prev : peaks) {
+                if (prev.sp == k.sp && std::hypot(px - prev.x, py - prev.y) < kNmsDist) {
+                    close = true;
+                    break;
+                }
+            }
+            if (!close) {
+                peaks.push_back(SpatialPeak{k.sp, px, py, acc.w});
+            }
+        }
+
+        if (!peaks.empty()) {
+            const double top_votes = peaks[0].votes;
+            for (size_t pi = 0; pi < peaks.size(); ++pi) {
+                if (pi >= 3 && peaks[pi].votes < 0.25 * top_votes) break;
+                PositionFix peak_hint;
+                peak_hint.space = impl_->unique_spaces[peaks[pi].sp];
+                peak_hint.x = peaks[pi].x;
+                peak_hint.y = peaks[pi].y;
+                std::vector<PositionFix> peak_pos;
+                MinimapSearchStats peak_stats;
+                findMinimapCandidates(
+                    query_points, query_descriptors_f32, mm, unit_scale,
+                    &peak_hint, 350.0, gates, peak_pos, &peak_stats);
+                if (stats) {
+                    stats->ref_features_checked += peak_stats.ref_features_checked;
+                    stats->chunks_checked += peak_stats.chunks_checked;
+                    stats->layers_checked += peak_stats.layers_checked;
+                }
+                for (auto& cand : peak_pos) {
+                    bool dup = false;
+                    for (auto& existing : out_positions) {
+                        if (existing.space == cand.space &&
+                            existing.matched_surface == cand.matched_surface &&
+                            std::hypot(existing.x - cand.x, existing.y - cand.y) <= 3.0 &&
+                            std::abs(std::log(existing.scale / cand.scale)) <= 0.03) {
+                            if (cand.score > existing.score) existing = cand;
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        out_positions.push_back(std::move(cand));
+                    }
+                }
+            }
+            return;
+        }
+    }
+
     // Convert query SIFT float32 descriptors to lossless uint8[128]
     const size_t n_q = query_points.size();
     std::vector<uint8_t> q_u8(n_q * 128);
@@ -2504,6 +2855,7 @@ void PackV2::findMinimapCandidates(
         fix.inliers = static_cast<int>(inlier_pts.size());
         fix.error_px = err_px;
         fix.score = 0.5 * support + 0.3 * fraction + 0.2 * std::exp(-err_px);
+        fix.matched_surface = gk.is_surface;
         out_positions.push_back(std::move(fix));
     }
 }
@@ -2511,7 +2863,8 @@ void PackV2::findMinimapCandidates(
 LayerDecision PackV2::classifyMinimapLayer(
     const MinimapCrop& mm,
     const PositionFix& fix,
-    const SplitGates& gates
+    const SplitGates& gates,
+    bool prefer_surface_from_match
 ) const {
     if (!isValid()) return LayerDecision{};
     std::vector<const LayerMeta*> available;
@@ -2561,6 +2914,13 @@ LayerDecision PackV2::classifyMinimapLayer(
         }
     }
     if (best_surface != nullptr) {
+        if (prefer_surface_from_match) {
+            LayerDecision d;
+            d.layer = best_surface->info.id;
+            d.mode = "known";
+            d.reason = "surface geometric match";
+            return d;
+        }
         available.push_back(best_surface);
     }
     if (available.empty()) {
@@ -2663,6 +3023,7 @@ void MinimapTrackerV2::setBigMapSoftHint(
     bigmap_hint_.y = y;
     bigmap_hint_radius_ = std::clamp(radius, 250.0, 1600.0);
     bigmap_hint_t_ = timestamp_s;
+    bigmap_hint_misses_ = 0;
 }
 
 TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timestamp_s) {
@@ -2720,6 +3081,10 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     };
 
     const double pending_elapsed = has_pending_ ? (timestamp_s - pending_t_) : -1.0;
+    cv::Scalar mm_mean, mm_stddev;
+    cv::meanStdDev(mm.gray, mm_mean, mm_stddev, mm.mask);
+    // Brightness-agnostic loading/blank frame guard (catches both dark and bright/white loading screens).
+    const bool low_texture_frame = (q_pts.size() < 25) || (mm_stddev[0] < 12.0);
     if (has_hint_) {
         search = "local";
         if (pack_) {
@@ -2727,22 +3092,24 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
                 q_pts, q_desc, mm, unit_, &hint_, radius, gates_, positions, &mm_stats);
         }
         std::tie(has_best, mode) = choosePosition(positions, gates_, best);
-    } else if (has_pending_ && pending_elapsed > 0.0 && pending_elapsed <= 2.0) {
-        const double pending_radius = std::max(30.0, 35.0 * pending_elapsed + 2.0);
+    } else if (has_pending_ && pending_elapsed > 0.0 && pending_elapsed <= 3.0) {
+        const double pending_radius = std::min(120.0, std::max(30.0, 35.0 * pending_elapsed + 2.0));
         runLocalWithFallback(pending_, pending_radius);
+    } else if (!has_pending_ && (has_soft_hint_ || has_bigmap_hint_) && low_texture_frame) {
+        // Blank/loading frame (dark or bright/white): skip matching and preserve hints for gameplay resume.
+        search = "skipped";
+        has_best = false;
+        mode = "rejected";
     } else if (!has_pending_ && (has_soft_hint_ || has_bigmap_hint_)) {
-        // Consume soft hints once:
-        // 1) Probe locally around pre-pause minimap pose (closed big map without TP).
-        // 2) If missed, probe around last confirmed big-map viewport center (TP within viewport).
-        // 3) If still missed, fall back to global search on the same already-extracted SIFT descriptors.
+        // Probe soft hints before global search:
+        // 1) Pre-pause minimap pose (closed big map without TP).
+        // 2) Last confirmed big-map viewport center (TP within viewport).
+        // 3) Global search on the same already-extracted SIFT descriptors.
         const bool try_soft = has_soft_hint_;
         const PositionFix probe_soft = soft_hint_;
-        has_soft_hint_ = false;
-
         const bool try_bm = has_bigmap_hint_;
         const PositionFix probe_bm = bigmap_hint_;
         const double probe_bm_radius = bigmap_hint_radius_;
-        has_bigmap_hint_ = false;
 
         if (try_soft && pack_) {
             pack_->findMinimapCandidates(
@@ -2751,6 +3118,9 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
         }
         if (has_best) {
             search = "local";
+            has_soft_hint_ = false;
+            has_bigmap_hint_ = false;
+            bigmap_hint_misses_ = 0;
         } else {
             if (try_bm && pack_) {
                 MinimapSearchStats bm_stats;
@@ -2764,6 +3134,9 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
             }
             if (has_best) {
                 search = "local";
+                has_soft_hint_ = false;
+                has_bigmap_hint_ = false;
+                bigmap_hint_misses_ = 0;
             } else {
                 MinimapSearchStats fb_stats;
                 positions.clear();
@@ -2776,6 +3149,20 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
                 mm_stats.layers_checked += fb_stats.layers_checked;
                 std::tie(has_best, mode) = choosePosition(positions, gates_, best);
                 search = "local_fallback";
+                if (has_best) {
+                    // Found real gameplay outside hints -> consume both hints immediately.
+                    has_soft_hint_ = false;
+                    has_bigmap_hint_ = false;
+                    bigmap_hint_misses_ = 0;
+                } else {
+                    // Frame matched nowhere (e.g. mid-fade / cutscene / menu) -> preserve hints for up to 3 tries.
+                    ++bigmap_hint_misses_;
+                    if (bigmap_hint_misses_ >= 3) {
+                        has_soft_hint_ = false;
+                        has_bigmap_hint_ = false;
+                        bigmap_hint_misses_ = 0;
+                    }
+                }
             }
         }
     } else {
@@ -2813,8 +3200,8 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     bool confirmed = false;
     if (has_pending_) {
         const double elapsed = timestamp_s - pending_t_;
-        confirmed = (best.space == pending_.space) && (elapsed > 0.0 && elapsed <= 2.0) &&
-            (std::hypot(best.x - pending_.x, best.y - pending_.y) <= 35.0 * elapsed + 2.0);
+        confirmed = (best.space == pending_.space) && (elapsed > 0.0 && elapsed <= 3.0) &&
+            (std::hypot(best.x - pending_.x, best.y - pending_.y) <= std::min(120.0, 35.0 * elapsed + 2.0));
     }
     if (!(continuous || confirmed)) {
         has_pending_ = true;
@@ -2837,13 +3224,28 @@ TrackingStepResult MinimapTrackerV2::update(const MinimapCrop& mm, double timest
     soft_hint_ = best;
     soft_hint_t_ = timestamp_s;
     has_bigmap_hint_ = false;
+    bigmap_hint_misses_ = 0;
     has_pending_ = false;
     failures_ = 0;
+
+    bool prefer_surface_from_match = best.matched_surface;
+    if (prefer_surface_from_match) {
+        const int competing_inliers = std::max(gates_.min_inliers, best.inliers / 2);
+        for (const auto& c : positions) {
+            if (!c.matched_surface && c.space == best.space &&
+                std::hypot(c.x - best.x, c.y - best.y) <= 15.0 &&
+                c.inliers >= competing_inliers) {
+                prefer_surface_from_match = false;
+                break;
+            }
+        }
+    }
 
     out.has_position = true;
     out.position = best;
     out.position_mode = continuous ? "track" : "found";
-    out.layer = layer_latch_.update(pack_->classifyMinimapLayer(mm, best, gates_), timestamp_s);
+    out.layer = layer_latch_.update(
+        pack_->classifyMinimapLayer(mm, best, gates_, prefer_surface_from_match), timestamp_s);
     return out;
 }
 

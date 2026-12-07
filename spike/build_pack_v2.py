@@ -34,19 +34,23 @@ import eval_h2_global_index as h2  # noqa: E402
 
 INDEX_MAGIC = b"LXNV2IDX"
 CHUNK_MAGIC = b"LXNV2CHK"
+MM_IVF_MAGIC = b"LXNMMIVF"
 BINARY_VERSION = 1
 
 LAYER_FLAG_BIGMAP = 1 << 0
 LAYER_FLAG_MINIMAP = 1 << 1
+INDEX_FLAG_HAS_MM_IVF = 1 << 0
 
 # Exact packed little-endian struct formats matching tracker/include/luxin/pack_v2.hpp
 # magic(8s) + 8*u32(32) + float(4) + u32(4) = 48 bytes; + 14*u64(112) + 4*u64(32) = 192 bytes
 INDEX_HEADER_FMT = "<8s8IfI14Q4Q"
+MM_IVF_HEADER_FMT = "<8s3If7Q2Q"    # 8 + 12 + 4 + 56 + 16 = 96 bytes
 LAYER_RECORD_FMT = "<4I3d4I3Q4I"    # 16 + 24 + 16 + 24 + 16 = 96 bytes
 CHUNK_DIR_FMT = "<4I2i2I4d"         # 16 + 8 + 8 + 32 = 64 bytes
 CHUNK_HEADER_FMT = "<8s2I2i4I4d7Q"  # 8 + 8 + 8 + 16 + 32 + 56 = 128 bytes
 
 assert struct.calcsize(INDEX_HEADER_FMT) == 192
+assert struct.calcsize(MM_IVF_HEADER_FMT) == 96
 assert struct.calcsize(LAYER_RECORD_FMT) == 96
 assert struct.calcsize(CHUNK_DIR_FMT) == 64
 assert struct.calcsize(CHUNK_HEADER_FMT) == 128
@@ -277,6 +281,7 @@ def build_pack_v2(
     thumb_max_side: int = 256,
     seed: int = 42,
     prune_coarse_inset_units: float = 300.0,
+    build_mm_ivf: bool = True,
 ) -> dict:
     if not layer_inputs:
         raise ValueError("No input layers provided")
@@ -558,6 +563,96 @@ def build_pack_v2(
     ivf_lay_off = len(ibuf); ibuf.extend(np.ascontiguousarray(ivf_layers, dtype=np.uint16).tobytes()); pad64(ibuf)
     ivf_dsc_off = len(ibuf); ibuf.extend(np.ascontiguousarray(ivf_desc, dtype=np.int8).tobytes()); pad64(ibuf)
     thumbs_off = len(ibuf); ibuf.extend(thumbs_blob); pad64(ibuf)
+
+    # Optional minimap global IVF index (PCA-64 int8) for fast cold global minimap localization
+    index_flags = 0
+    mm_ivf_off = 0
+    mm_ivf_size = 0
+    eff_mm_nlist = 0
+    mm_q_scale = 0.0
+    total_mm = int(sum(mm_counts))
+    if build_mm_ivf and total_mm > 0:
+        mm_wxy_parts: List[np.ndarray] = []
+        mm_lay_parts: List[np.ndarray] = []
+        mm_u8_parts: List[np.ndarray] = []
+        for lid, item in enumerate(layer_inputs):
+            m_pts = mm_pts_per_layer[lid]
+            if len(m_pts) == 0:
+                continue
+            layer = item.layer
+            wxy = np.empty((len(m_pts), 2), dtype=np.float32)
+            wxy[:, 0] = (m_pts[:, 0].astype(np.float64) * layer.units_per_px + layer.origin_x).astype(np.float32)
+            wxy[:, 1] = (m_pts[:, 1].astype(np.float64) * layer.units_per_px + layer.origin_y).astype(np.float32)
+            mm_wxy_parts.append(wxy)
+            mm_lay_parts.append(np.full(len(m_pts), lid, dtype=np.uint16))
+            mm_u8_parts.append(mm_desc_per_layer[lid])
+
+        raw_mm_wxy = np.concatenate(mm_wxy_parts, axis=0)
+        raw_mm_lay = np.concatenate(mm_lay_parts, axis=0)
+        raw_mm_u8 = np.concatenate(mm_u8_parts, axis=0)
+        del mm_wxy_parts, mm_lay_parts, mm_u8_parts
+
+        rng = np.random.default_rng(seed + 101)
+        fit_n = min(total_mm, 60000)
+        fit_idx = rng.choice(total_mm, size=fit_n, replace=False) if total_mm > fit_n else np.arange(total_mm)
+        sample_rs = common.to_rootsift(raw_mm_u8[fit_idx].astype(np.float32))
+        mm_pca = h2.fit_pca_model(sample_rs, out_dim=pca_dim, seed=seed + 101)
+        del sample_rs
+
+        mm_pca_vecs = np.empty((total_mm, pca_dim), dtype=np.float32)
+        for s in range(0, total_mm, 65536):
+            e = min(total_mm, s + 65536)
+            batch_rs = common.to_rootsift(raw_mm_u8[s:e].astype(np.float32))
+            mm_pca_vecs[s:e] = mm_pca.transform(batch_rs)
+        del raw_mm_u8
+
+        mm_i8, mm_q_scale = h2.quantize_int8(mm_pca_vecs)
+        eff_mm_nlist = min(max(1, nlist), max(1, total_mm // 16))
+        mm_centroids, mm_assign = h2.kmeans_numpy(
+            mm_pca_vecs, eff_mm_nlist, iters=12, seed=seed + 101, normalize_centroids=True
+        )
+        del mm_pca_vecs
+
+        eff_mm_nlist = int(len(mm_centroids))
+        mm_order = np.argsort(mm_assign, kind="mergesort")
+        mm_bin_counts = np.bincount(mm_assign, minlength=eff_mm_nlist)
+        mm_ivf_offsets = np.zeros(eff_mm_nlist + 1, dtype=np.uint32)
+        np.cumsum(mm_bin_counts, out=mm_ivf_offsets[1:])
+        mm_ivf_wxy = np.ascontiguousarray(raw_mm_wxy[mm_order], dtype=np.float32)
+        mm_ivf_lay = np.ascontiguousarray(raw_mm_lay[mm_order], dtype=np.uint16)
+        mm_ivf_dsc = np.ascontiguousarray(mm_i8[mm_order], dtype=np.int8)
+        del raw_mm_wxy, raw_mm_lay, mm_i8, mm_order, mm_assign
+
+        mm_ivf_off = len(ibuf)
+        ibuf.extend(b"\x00" * struct.calcsize(MM_IVF_HEADER_FMT))
+        pad64(ibuf)
+        mm_pca_mean_off = len(ibuf); ibuf.extend(np.ascontiguousarray(mm_pca.mean, dtype=np.float32).tobytes()); pad64(ibuf)
+        mm_pca_comp_off = len(ibuf); ibuf.extend(np.ascontiguousarray(mm_pca.components, dtype=np.float32).tobytes()); pad64(ibuf)
+        mm_cent_off = len(ibuf); ibuf.extend(np.ascontiguousarray(mm_centroids, dtype=np.float32).tobytes()); pad64(ibuf)
+        mm_offs_off = len(ibuf); ibuf.extend(np.ascontiguousarray(mm_ivf_offsets, dtype=np.uint32).tobytes()); pad64(ibuf)
+        mm_wxy_off = len(ibuf); ibuf.extend(mm_ivf_wxy.tobytes()); pad64(ibuf)
+        mm_lay_off = len(ibuf); ibuf.extend(mm_ivf_lay.tobytes()); pad64(ibuf)
+        mm_dsc_off = len(ibuf); ibuf.extend(mm_ivf_dsc.tobytes()); pad64(ibuf)
+        mm_ivf_size = len(ibuf) - mm_ivf_off
+        mm_hdr = struct.pack(
+            MM_IVF_HEADER_FMT,
+            MM_IVF_MAGIC,
+            pca_dim,
+            eff_mm_nlist,
+            total_mm,
+            float(mm_q_scale),
+            mm_pca_mean_off,
+            mm_pca_comp_off,
+            mm_cent_off,
+            mm_offs_off,
+            mm_wxy_off,
+            mm_lay_off,
+            mm_dsc_off,
+            0, 0,
+        )
+        ibuf[mm_ivf_off:mm_ivf_off + len(mm_hdr)] = mm_hdr
+        index_flags |= INDEX_FLAG_HAS_MM_IVF
+
     total_index_bytes = len(ibuf)
 
     idx_hdr = struct.pack(
@@ -572,7 +667,7 @@ def build_pack_v2(
         num_bm,
         int(chunk_size_units),
         float(q_scale),
-        0,
+        index_flags,
         strings_off, len(str_bytes),
         layers_off,
         chunks_off,
@@ -585,7 +680,7 @@ def build_pack_v2(
         ivf_dsc_off,
         thumbs_off, len(thumbs_blob),
         total_index_bytes,
-        0, 0, 0, 0,
+        mm_ivf_off, mm_ivf_size, 0, 0,
     )
     ibuf[:len(idx_hdr)] = idx_hdr
 
@@ -622,6 +717,10 @@ def build_pack_v2(
         "pruned_coarse_mm_features": pruned_coarse_mm,
         "nlist": eff_nlist,
         "q_scale": float(q_scale),
+        "has_mm_ivf": bool(index_flags & INDEX_FLAG_HAS_MM_IVF),
+        "mm_ivf_nlist": eff_mm_nlist,
+        "mm_ivf_bytes": mm_ivf_size,
+        "mm_q_scale": float(mm_q_scale),
         "timings_ms": {
             "features_ms": round((t_feat - t0) * 1000.0, 1),
             "index_ms": round((t_index - t_feat) * 1000.0, 1),
@@ -666,6 +765,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--thumb-max", type=int, default=256)
     ap.add_argument("--prune-coarse-inset", type=float, default=300.0,
                     help="Prune coarse surface_* minimap features >= this many world units inside finer surface_* coverage (<0 disables)")
+    ap.add_argument("--no-mm-ivf", action="store_true", help="Disable optional minimap global IVF index")
     args = ap.parse_args(argv)
 
     cv2.setNumThreads(1)
@@ -692,6 +792,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         chunk_size_units=args.chunk_size,
         thumb_max_side=args.thumb_max,
         prune_coarse_inset_units=args.prune_coarse_inset,
+        build_mm_ivf=not args.no_mm_ivf,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

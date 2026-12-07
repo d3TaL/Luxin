@@ -311,10 +311,11 @@ def overlay_cache_path(overlay_cache: Path, url: str) -> Path:
     return overlay_cache / f"{h}_{safe}"
 
 
-def collect_underground_groups(cfg: dict) -> List[dict]:
+def collect_underground_groups(cfg: dict, ru_names: Optional[Dict[str, str]] = None) -> List[dict]:
     """Merge Kongying overlay groups by (space, group_value) and deduplicate levels across sub-areas."""
     groups_map: Dict[Tuple[str, str], dict] = {}
     level_owner: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    ru_map = ru_names or {}
 
     for area, p in sorted(cfg.get("plugins", {}).items()):
         if area in SKIP_AREAS:
@@ -358,8 +359,10 @@ def collect_underground_groups(cfg: dict) -> List[dict]:
                 target_gkey = level_owner.get((space, lid), gkey)
                 level_owner[(space, lid)] = target_gkey
                 tgrp = groups_map[target_gkey]
+                ru_label = ru_map.get(f"{space}:{lid}") or ru_map.get(lid)
+                disp_name = ru_label if ru_label else f"{tgrp['group_label']} · {ilabel}"
                 lev = tgrp["levels"].setdefault(lid, {
-                    "name": _sanitize_text(f"{tgrp['group_label']} · {ilabel}", 256),
+                    "name": _sanitize_text(disp_name, 256),
                     "chunks": [],
                     "_seen": set(),
                 })
@@ -530,10 +533,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--tiles-cache", default="spike/out/tiles")
     ap.add_argument("--overlay-cache", default="spike/out/world_cache/overlays")
     ap.add_argument("--extra-hd-zip", default="", help="Optional extra v1 ZIP (e.g. all-locations-v1.zip) to copy surface_* HD layers from")
+    ap.add_argument("--ru-names", default=str(Path(__file__).resolve().parent / "underground_names_ru.json"),
+                    help="JSON map of 'space:id' -> localized Russian underground layer name")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--nlist", type=int, default=512)
     ap.add_argument("--thumb-max", type=int, default=128)
     ap.add_argument("--prune-coarse-inset", type=float, default=300.0)
+    ap.add_argument("--no-mm-ivf", action="store_true", help="Disable optional minimap global IVF index")
     ap.add_argument("--download-only", action="store_true")
     args = ap.parse_args(argv)
 
@@ -562,7 +568,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"[plan] {code:6s} ({ru_name}): z12={len(cells)} cells ({len(pts)} markers)", flush=True)
 
     # 3. Collect all permanent underground groups (~343 unique levels across all 7 dimensions)
-    ug_groups = collect_underground_groups(cfg)
+    ru_names: Dict[str, str] = {}
+    if args.ru_names and Path(args.ru_names).exists():
+        ru_names = json.loads(Path(args.ru_names).read_text(encoding="utf-8"))
+        print(f"[l10n] loaded {len(ru_names)} Russian underground level names from {args.ru_names}", flush=True)
+    ug_groups = collect_underground_groups(cfg, ru_names=ru_names)
     total_ug_levels = sum(len(g["levels"]) for g in ug_groups)
     print(f"[plan] underground: {len(ug_groups)} merged groups, {total_ug_levels} unique levels", flush=True)
 
@@ -731,6 +741,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         chunk_size_units=4096,
         thumb_max_side=args.thumb_max,
         prune_coarse_inset_units=args.prune_coarse_inset,
+        build_mm_ivf=not args.no_mm_ivf,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     return 0

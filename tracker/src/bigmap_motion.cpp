@@ -722,6 +722,7 @@ struct BigMapMotionSession::State {
                         if (std::isfinite(center.x) && std::isfinite(center.y)) {
                             BigMapRegistrationHint h;
                             h.space = bound_space;
+                            h.preferred_reference = e.identity.reference;
                             h.center_x = center.x;
                             h.center_y = center.y;
                             h.scale = scale;

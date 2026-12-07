@@ -734,6 +734,321 @@ int testBigMapSoftHint(const fs::path& pack_dir, const cv::Mat& reference) {
         const auto p1 = tr.update(crop_b, 140.0);
         REQUIRE(p1.position_mode == "pending" && p1.search_mode == "global");
     }
+
+    // 5. Dark AND bright/white loading screens preserve bigmap soft hint (brightness-agnostic)
+    {
+        auto makeFlatCrop = [&](int gray_val) {
+            cv::Mat flat(720, 1560, CV_8UC3, cv::Scalar(gray_val, gray_val, gray_val));
+            return luxin::MinimapCrop::fromBgrFrame(flat, luxin::MinimapSpec::forFrameHeight(720));
+        };
+        const auto dark_load = makeFlatCrop(12);
+        const auto bright_load = makeFlatCrop(248);
+
+        luxin::MinimapTrackerV2 tr(pack, unit);
+        tr.setBigMapSoftHint("space", 2420.0, 1080.0, 500.0, 4.0);
+        const auto d1 = tr.update(dark_load, 5.0);
+        REQUIRE(!d1.has_position && d1.position_mode == "rejected" && d1.search_mode == "skipped");
+        const auto w1 = tr.update(bright_load, 5.5);
+        REQUIRE(!w1.has_position && w1.position_mode == "rejected" && w1.search_mode == "skipped");
+        const auto p1 = tr.update(crop_b, 6.0);
+        REQUIRE(p1.position_mode == "pending" && p1.search_mode == "local");
+        const auto f1 = tr.update(crop_b, 6.5);
+        REQUIRE(f1.has_position && f1.position_mode == "found" && f1.search_mode == "local");
+    }
+    return 0;
+}
+
+int testMmIvfSurfaceFloorAndLocalFilter(const fs::path& tmp_dir, const cv::Mat& reference) {
+    // Build a synthetic PackV2 with:
+    //  - surface_z12_0_0 (world [0..2400], upp=2.0, BigMap+Minimap)
+    //  - ug_cave_1 (same world box [0..2400], different texture, BigMap+Minimap)
+    //  - MmIvfHeaderV2 (kPackV2IndexFlagHasMmIvf) for fast minimap global search
+    const fs::path pack_dir = tmp_dir / "mm_ivf_pack";
+    std::error_code ec;
+    fs::create_directories(pack_dir, ec);
+
+    cv::Mat cave(reference.size(), CV_8UC1, cv::Scalar(40));
+    cv::RNG rng(98765);
+    for (int i = 0; i < 400; ++i) {
+        cv::circle(cave, cv::Point(rng.uniform(40, cave.cols - 40), rng.uniform(40, cave.rows - 40)),
+                   rng.uniform(8, 28), cv::Scalar(rng.uniform(120, 230)), -1, cv::LINE_AA);
+    }
+
+    auto sift = cv::SIFT::create(0, 3, 0.02);
+    auto extractLayerFeats = [&](const cv::Mat& img, std::vector<cv::Point2f>& bm_pts,
+                                 std::vector<float>& bm_sz, cv::Mat& bm_rs,
+                                 std::vector<cv::Point2f>& mm_pts, cv::Mat& mm_desc) {
+        std::vector<cv::KeyPoint> kps;
+        sift->detect(img, kps);
+        for (auto& kp : kps) kp.angle = 0.0f;
+        sift->compute(img, kps, bm_rs);
+        for (int r = 0; r < bm_rs.rows; ++r) {
+            float* p = bm_rs.ptr<float>(r);
+            float l1 = 1e-7f;
+            for (int c = 0; c < 128; ++c) l1 += std::max(0.0f, p[c]);
+            for (int c = 0; c < 128; ++c) p[c] = std::sqrt(std::max(0.0f, p[c]) / l1);
+        }
+        for (const auto& kp : kps) {
+            bm_pts.push_back(kp.pt);
+            bm_sz.push_back(kp.size);
+        }
+        std::vector<cv::KeyPoint> mkps;
+        sift->detectAndCompute(img, cv::noArray(), mkps, mm_desc);
+        for (const auto& kp : mkps) mm_pts.push_back(kp.pt);
+    };
+
+    std::vector<cv::Point2f> bm_pts[2], mm_pts[2];
+    std::vector<float> bm_sz[2];
+    cv::Mat bm_rs[2], mm_desc[2];
+    extractLayerFeats(reference, bm_pts[0], bm_sz[0], bm_rs[0], mm_pts[0], mm_desc[0]);
+    extractLayerFeats(cave, bm_pts[1], bm_sz[1], bm_rs[1], mm_pts[1], mm_desc[1]);
+    REQUIRE(bm_pts[0].size() >= 100 && mm_pts[0].size() >= 100 && mm_pts[1].size() >= 100);
+
+    std::vector<float> pca_mean(128, 0.0f);
+    std::vector<float> pca_comp(64 * 128, 0.0f);
+    for (int d = 0; d < 64; ++d) pca_comp[d * 128 + d] = 1.0f;
+
+    auto project64 = [&](const cv::Mat& rs, std::vector<int8_t>& out_i8) {
+        out_i8.resize(static_cast<size_t>(rs.rows) * 64);
+        for (int r = 0; r < rs.rows; ++r) {
+            const float* src = rs.ptr<float>(r);
+            float n2 = 0.0f;
+            for (int c = 0; c < 64; ++c) n2 += src[c] * src[c];
+            const float inv = 1.0f / std::max(std::sqrt(n2), 1e-12f);
+            for (int c = 0; c < 64; ++c) {
+                out_i8[static_cast<size_t>(r) * 64 + c] = static_cast<int8_t>(
+                    std::clamp(static_cast<int>(std::lround(src[c] * inv * 127.0f)), -127, 127));
+            }
+        }
+    };
+
+    std::vector<float> all_bm_pts2, all_bm_pts3;
+    std::vector<uint16_t> all_bm_lay;
+    std::vector<int8_t> all_bm_i8;
+    for (uint16_t lid = 0; lid < 2; ++lid) {
+        std::vector<int8_t> bi8;
+        project64(bm_rs[lid], bi8);
+        for (size_t i = 0; i < bm_pts[lid].size(); ++i) {
+            all_bm_pts2.push_back(bm_pts[lid][i].x);
+            all_bm_pts2.push_back(bm_pts[lid][i].y);
+            all_bm_pts3.push_back(bm_pts[lid][i].x);
+            all_bm_pts3.push_back(bm_pts[lid][i].y);
+            all_bm_pts3.push_back(bm_sz[lid][i]);
+            all_bm_lay.push_back(lid);
+        }
+        all_bm_i8.insert(all_bm_i8.end(), bi8.begin(), bi8.end());
+    }
+
+    std::vector<float> all_mm_pts2, all_mm_wxy;
+    std::vector<uint16_t> all_mm_lay;
+    std::vector<uint8_t> all_mm_u8;
+    std::vector<int8_t> all_mm_i8;
+    for (uint16_t lid = 0; lid < 2; ++lid) {
+        cv::Mat mrs = mm_desc[lid].clone();
+        for (int r = 0; r < mrs.rows; ++r) {
+            float* p = mrs.ptr<float>(r);
+            float l1 = 1e-7f;
+            for (int c = 0; c < 128; ++c) l1 += std::max(0.0f, p[c]);
+            for (int c = 0; c < 128; ++c) p[c] = std::sqrt(std::max(0.0f, p[c]) / l1);
+        }
+        std::vector<int8_t> mi8;
+        project64(mrs, mi8);
+        for (size_t i = 0; i < mm_pts[lid].size(); ++i) {
+            all_mm_pts2.push_back(mm_pts[lid][i].x);
+            all_mm_pts2.push_back(mm_pts[lid][i].y);
+            all_mm_wxy.push_back(mm_pts[lid][i].x * 2.0f);
+            all_mm_wxy.push_back(mm_pts[lid][i].y * 2.0f);
+            all_mm_lay.push_back(lid);
+            const float* src = mm_desc[lid].ptr<float>(static_cast<int>(i));
+            for (int d = 0; d < 128; ++d) {
+                all_mm_u8.push_back(cv::saturate_cast<uchar>(std::lround(src[d])));
+            }
+        }
+        all_mm_i8.insert(all_mm_i8.end(), mi8.begin(), mi8.end());
+    }
+
+    const uint32_t n_bm = static_cast<uint32_t>(all_bm_lay.size());
+    const uint32_t n_mm = static_cast<uint32_t>(all_mm_lay.size());
+
+    auto pad64 = [](std::vector<uint8_t>& buf) {
+        while ((buf.size() & 63u) != 0) buf.push_back(0);
+    };
+    auto appendBytes = [&](std::vector<uint8_t>& buf, const void* ptr, size_t n) -> uint64_t {
+        pad64(buf);
+        const uint64_t off = buf.size();
+        const auto* p = static_cast<const uint8_t*>(ptr);
+        buf.insert(buf.end(), p, p + n);
+        return off;
+    };
+
+    // Write chunk_0000.bin
+    std::vector<uint8_t> cbuf(sizeof(luxin::ChunkV2Header), 0);
+    luxin::ChunkV2Header ch {};
+    std::memcpy(ch.magic, "LXNV2CHK", 8);
+    ch.version = luxin::kPackV2BinaryVersion;
+    ch.chunk_id = 0; ch.pca_dim = 64;
+    ch.num_bm_features = n_bm; ch.num_mm_features = n_mm;
+    ch.min_x = 0.0; ch.min_y = 0.0; ch.max_x = 2400.0; ch.max_y = 2400.0;
+    ch.bm_pts_off = appendBytes(cbuf, all_bm_pts2.data(), all_bm_pts2.size() * sizeof(float));
+    ch.bm_layers_off = appendBytes(cbuf, all_bm_lay.data(), all_bm_lay.size() * sizeof(uint16_t));
+    ch.bm_desc_off = appendBytes(cbuf, all_bm_i8.data(), all_bm_i8.size());
+    ch.mm_pts_off = appendBytes(cbuf, all_mm_pts2.data(), all_mm_pts2.size() * sizeof(float));
+    ch.mm_layers_off = appendBytes(cbuf, all_mm_lay.data(), all_mm_lay.size() * sizeof(uint16_t));
+    ch.mm_desc_off = appendBytes(cbuf, all_mm_u8.data(), all_mm_u8.size());
+    pad64(cbuf);
+    ch.total_file_size = cbuf.size();
+    std::memcpy(cbuf.data(), &ch, sizeof(ch));
+    {
+        std::ofstream out(pack_dir / "chunk_0000.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(cbuf.data()), static_cast<std::streamsize>(cbuf.size()));
+        REQUIRE(static_cast<bool>(out));
+    }
+
+    // Write index_v2.bin with MmIvfHeaderV2
+    std::vector<char> strings = {'\0'};
+    auto addStr = [&](const std::string& s) -> uint32_t {
+        const uint32_t off = static_cast<uint32_t>(strings.size());
+        strings.insert(strings.end(), s.begin(), s.end());
+        strings.push_back('\0');
+        return off;
+    };
+    std::vector<uint8_t> thumbs;
+    auto addLayer = [&](const std::string& id, const std::string& name, const cv::Mat& img,
+                        uint32_t bm_n, uint32_t mm_n) {
+        cv::Mat tg;
+        cv::resize(img, tg, cv::Size(128, 128), 0, 0, cv::INTER_AREA);
+        cv::Mat tm(128, 128, CV_8UC1, cv::Scalar(255));
+        luxin::LayerRecordV2 lr {};
+        lr.id_str_off = addStr(id);
+        lr.name_str_off = addStr(name);
+        lr.space_str_off = addStr("twt702");
+        lr.units_per_px = 2.0; lr.origin_x = 0.0; lr.origin_y = 0.0;
+        lr.width = static_cast<uint32_t>(img.cols); lr.height = static_cast<uint32_t>(img.rows);
+        lr.thumb_w = 128; lr.thumb_h = 128;
+        lr.thumb_gray_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tg.data, tg.data + 128 * 128);
+        lr.thumb_active_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tm.data, tm.data + 128 * 128);
+        lr.thumb_context_off = thumbs.size();
+        thumbs.insert(thumbs.end(), tm.data, tm.data + 128 * 128);
+        lr.num_bm_features = bm_n;
+        lr.num_mm_features = mm_n;
+        lr.layer_flags = luxin::kPackV2LayerFlagBigMap | luxin::kPackV2LayerFlagMinimap;
+        return lr;
+    };
+    luxin::LayerRecordV2 lrs[2] = {
+        addLayer("surface_z12_0_0", "Surface Z12", reference,
+                 static_cast<uint32_t>(bm_pts[0].size()), static_cast<uint32_t>(mm_pts[0].size())),
+        addLayer("ug_cave_1", "Underground Cave", cave,
+                 static_cast<uint32_t>(bm_pts[1].size()), static_cast<uint32_t>(mm_pts[1].size())),
+    };
+    luxin::ChunkDirRecordV2 cr {};
+    cr.chunk_id = 0;
+    cr.filename_str_off = addStr("chunk_0000.bin");
+    cr.space_str_off = lrs[0].space_str_off;
+    cr.num_bm_features = n_bm; cr.num_mm_features = n_mm;
+    cr.min_x = 0.0; cr.min_y = 0.0; cr.max_x = 2400.0; cr.max_y = 2400.0;
+
+    std::vector<float> centroid(64, 0.0f);
+    centroid[0] = 1.0f;
+    uint32_t bm_ivf_offs[2] = {0, n_bm};
+    uint32_t mm_ivf_offs[2] = {0, n_mm};
+
+    std::vector<uint8_t> ibuf(sizeof(luxin::IndexV2Header), 0);
+    luxin::IndexV2Header ih {};
+    std::memcpy(ih.magic, "LXNV2IDX", 8);
+    ih.version = luxin::kPackV2BinaryVersion;
+    ih.pca_dim = 64; ih.raw_dim = 128; ih.nlist = 1;
+    ih.num_layers = 2; ih.num_chunks = 1; ih.num_bm_features = n_bm;
+    ih.chunk_size_units = 4096; ih.q_scale = 127.0f;
+    ih.flags = luxin::kPackV2IndexFlagHasMmIvf;
+    ih.strings_off = appendBytes(ibuf, strings.data(), strings.size());
+    ih.strings_size = strings.size();
+    ih.layers_off = appendBytes(ibuf, lrs, sizeof(lrs));
+    ih.chunks_off = appendBytes(ibuf, &cr, sizeof(cr));
+    ih.pca_mean_off = appendBytes(ibuf, pca_mean.data(), pca_mean.size() * sizeof(float));
+    ih.pca_comp_off = appendBytes(ibuf, pca_comp.data(), pca_comp.size() * sizeof(float));
+    ih.ivf_centroids_off = appendBytes(ibuf, centroid.data(), centroid.size() * sizeof(float));
+    ih.ivf_offsets_off = appendBytes(ibuf, bm_ivf_offs, sizeof(bm_ivf_offs));
+    ih.ivf_pts_off = appendBytes(ibuf, all_bm_pts3.data(), all_bm_pts3.size() * sizeof(float));
+    ih.ivf_layers_off = appendBytes(ibuf, all_bm_lay.data(), all_bm_lay.size() * sizeof(uint16_t));
+    ih.ivf_desc_off = appendBytes(ibuf, all_bm_i8.data(), all_bm_i8.size());
+    ih.thumbs_off = appendBytes(ibuf, thumbs.data(), thumbs.size());
+    ih.thumbs_size = thumbs.size();
+    pad64(ibuf);
+
+    const uint64_t mm_ivf_off = ibuf.size();
+    ibuf.resize(ibuf.size() + sizeof(luxin::MmIvfHeaderV2), 0);
+    pad64(ibuf);
+    luxin::MmIvfHeaderV2 mh {};
+    std::memcpy(mh.magic, "LXNMMIVF", 8);
+    mh.pca_dim = 64; mh.nlist = 1; mh.num_mm_features = n_mm; mh.q_scale = 127.0f;
+    mh.pca_mean_off = appendBytes(ibuf, pca_mean.data(), pca_mean.size() * sizeof(float));
+    mh.pca_comp_off = appendBytes(ibuf, pca_comp.data(), pca_comp.size() * sizeof(float));
+    mh.centroids_off = appendBytes(ibuf, centroid.data(), centroid.size() * sizeof(float));
+    mh.offsets_off = appendBytes(ibuf, mm_ivf_offs, sizeof(mm_ivf_offs));
+    mh.world_xy_off = appendBytes(ibuf, all_mm_wxy.data(), all_mm_wxy.size() * sizeof(float));
+    mh.layers_off = appendBytes(ibuf, all_mm_lay.data(), all_mm_lay.size() * sizeof(uint16_t));
+    mh.desc_off = appendBytes(ibuf, all_mm_i8.data(), all_mm_i8.size());
+    pad64(ibuf);
+    std::memcpy(ibuf.data() + mm_ivf_off, &mh, sizeof(mh));
+
+    ih.reserved[0] = mm_ivf_off;
+    ih.reserved[1] = ibuf.size() - mm_ivf_off;
+    ih.total_file_size = ibuf.size();
+    std::memcpy(ibuf.data(), &ih, sizeof(ih));
+    {
+        std::ofstream out(pack_dir / "index_v2.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(ibuf.data()), static_cast<std::streamsize>(ibuf.size()));
+        REQUIRE(static_cast<bool>(out));
+    }
+
+    auto pack = luxin::PackV2::open(pack_dir.string());
+    REQUIRE(pack && pack->isValid() && pack->hasMinimapIvf());
+
+    // 1. Minimap IVF cold global search on surface over active underground cave:
+    //    must find exact position via IVF AND classify floor as surface_z12_0_0 (known) via prefer_surface_from_match!
+    cv::Mat mm_gray(720, 1560, CV_8UC1, cv::Scalar(20));
+    const auto spec = luxin::MinimapSpec::forFrameHeight(720);
+    const int cx = static_cast<int>(std::lround(spec.center_x));
+    const int cy = static_cast<int>(std::lround(spec.center_y));
+    const int half = 96;
+    reference(cv::Rect(600 - half, 600 - half, half * 2, half * 2))
+        .copyTo(mm_gray(cv::Rect(cx - half, cy - half, half * 2, half * 2)));
+    cv::Mat mm_bgr;
+    cv::cvtColor(mm_gray, mm_bgr, cv::COLOR_GRAY2BGR);
+    const auto mm = luxin::MinimapCrop::fromBgrFrame(mm_bgr, spec);
+
+    luxin::MinimapTrackerV2 tracker(pack, 0.75 * 720.0 / 1440.0);
+    const auto p1 = tracker.update(mm, 1.0);
+    REQUIRE(p1.position_mode == "pending" && p1.search_mode == "global");
+    const auto f1 = tracker.update(mm, 1.5);
+    REQUIRE(f1.has_position && f1.position_mode == "found");
+    REQUIRE(std::abs(f1.position.x - 1200.0) < 3.0 && std::abs(f1.position.y - 1200.0) < 3.0);
+    REQUIRE(f1.layer.mode == "pending");
+    const auto f2 = tracker.update(mm, 2.0);
+    REQUIRE(f2.has_position && f2.position_mode == "track");
+    REQUIRE(f2.layer.mode == "known" && f2.layer.layer == "surface_z12_0_0");
+
+    // 2. BigMap local search with preferred_reference="Surface Z12":
+    //    must check ONLY the surface pass (local_refs_checked == 1), skipping overlapping ug_cave_1!
+    cv::Mat bm_gray;
+    cv::Mat tf = (cv::Mat_<double>(2, 3) << 0.9, 0.0, 180.0, 0.0, 0.9, 90.0);
+    cv::warpAffine(reference, bm_gray, tf, cv::Size(1560, 720));
+    cv::Mat bm_bgr;
+    cv::cvtColor(bm_gray, bm_bgr, cv::COLOR_GRAY2BGR);
+
+    luxin::BigMapRegistrationHint hint;
+    hint.space = "twt702";
+    hint.center_x = 1333.0;
+    hint.center_y = 600.0;
+    hint.scale = 0.45;
+    hint.preferred_reference = "Surface Z12";
+    hint.fallback_to_global = false;
+    luxin::BigMapRegistrationStats st;
+    const auto bg = pack->registerBigMap(bm_bgr, 1.0, &hint, &st);
+    REQUIRE(bg.mode == "found" && bg.reference == "Surface Z12");
+    REQUIRE(st.local_attempted && st.local_succeeded && st.local_refs_checked == 1);
     return 0;
 }
 
@@ -878,6 +1193,7 @@ int main(int argc, char** argv) {
 
     REQUIRE(testSurfaceSeamStitchingAndLayerDedup(tmp_dir, reference) == 0);
     REQUIRE(testBigMapSoftHint(pack_dir, reference) == 0);
+    REQUIRE(testMmIvfSurfaceFloorAndLocalFilter(tmp_dir, reference) == 0);
 
     std::cout << "pack_v2_baseline tests passed\n";
     return 0;

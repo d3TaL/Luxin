@@ -54,6 +54,7 @@ struct BigMapRegistrationStats {
 
 struct BigMapRegistrationHint {
     std::string space;
+    std::string preferred_reference;
     double center_x = 0.0;
     double center_y = 0.0;
     double scale = 0.0; // original frame px per Kongying unit
