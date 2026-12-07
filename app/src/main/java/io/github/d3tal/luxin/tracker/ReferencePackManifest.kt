@@ -32,12 +32,12 @@ data class ReferenceLayer(
 /** Shared by the Android store and JVM-only ZIP tests. Unknown JSON fields are rejected. */
 internal object ReferencePackRules {
     const val MANIFEST = "manifest.json"
-    const val MAX_MANIFEST_BYTES = 256 * 1024
+    const val MAX_MANIFEST_BYTES = 1024 * 1024
     const val MAX_ENTRIES = 512
-    const val MAX_BYTES = 128L * 1024 * 1024
+    const val MAX_BYTES = 256L * 1024 * 1024
     const val MAX_LAYER_PIXELS = 4_000_000L
     const val MAX_TOTAL_PIXELS = 32_000_000L
-    const val MAX_V2_LAYERS = 256
+    const val MAX_V2_LAYERS = 1024
     const val MAX_V2_CHUNKS = 500
     private val indexMagic = "LXNV2IDX".toByteArray(Charsets.US_ASCII)
     private val chunkMagic = "LXNV2CHK".toByteArray(Charsets.US_ASCII)

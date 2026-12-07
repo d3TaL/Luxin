@@ -76,8 +76,8 @@ class ReferencePackManifestTest {
         rejects(v2.copy(chunks = listOf("chunk_0000.bin", "chunk_0000.bin")))
         rejects(v2.copy(layers = listOf(v2.layers.single().copy(width = 0))))
         rejects(v2.copy(layers = listOf(v2.layers.single().copy(image = "legacy.png"))))
-        // v2 allows more than 24 layers (up to 256)
-        ReferencePackRules.validate(v2.copy(layers = List(32) { v2.layers.single().copy(id = "l$it") }))
+        // v2 allows full-world packs with hundreds of layers (up to MAX_V2_LAYERS)
+        ReferencePackRules.validate(v2.copy(layers = List(512) { v2.layers.single().copy(id = "l$it") }))
     }
 
     @Test fun layerCountAndIdentityAreBounded() {

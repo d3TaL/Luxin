@@ -1279,7 +1279,7 @@ struct PackV2::Impl {
     }
 
     // Lazy LRU cache of mmap'd spatial chunks
-    static constexpr size_t kMaxOpenChunks = 32;
+    static constexpr size_t kMaxOpenChunks = 128;
     mutable std::mutex chunk_mutex;
     mutable std::list<uint32_t> lru_order;
     mutable std::unordered_map<uint32_t, std::pair<std::shared_ptr<const MappedChunk>, std::list<uint32_t>::iterator>> chunk_cache;
