@@ -91,6 +91,10 @@ fun formatTrackingHud(s: LiveTrackingState): String = buildString {
         s.bigMapGeometry?.let {
             append(String.format(java.util.Locale.US, "\n%s | опора %s | ошибка %.2f px | покрытие %.2f",
                 it.space, it.reference, it.errorPx, it.support))
+            val center = try { it.unproject(it.frameWidth / 2.0, it.frameHeight / 2.0) } catch (_: IllegalArgumentException) { null }
+            if (center != null) {
+                append(String.format(java.util.Locale.US, "\nЦентр карты: x %.1f  y %.1f", center.first, center.second))
+            }
         }
     }
     s.position?.let {
@@ -102,6 +106,36 @@ fun formatTrackingHud(s: LiveTrackingState): String = buildString {
     s.nativeMs?.let { append(" | C++ $it мс | точек ${s.inliers}") }
     s.actualFps?.let { append(String.format(java.util.Locale.US, "\nОбработка %.1f кадр/с", it)) }
     s.frameAgeMs?.let { append(" | возраст кадра $it мс") }
+}
+
+fun formatCollapsedHud(s: LiveTrackingState): String {
+    if (!s.enabled) return "Трекер: выкл"
+    if (s.screenMode == "big_map") {
+        val g = s.bigMapGeometry
+        val coordsLine = if (g != null) {
+            val center = try { g.unproject(g.frameWidth / 2.0, g.frameHeight / 2.0) } catch (_: IllegalArgumentException) { null }
+            if (center != null) {
+                String.format(java.util.Locale.US, "%s (%.0f, %.0f)", g.space, center.first, center.second)
+            } else {
+                g.space
+            }
+        } else {
+            "Карта: ${s.bigMapGeometryMode}"
+        }
+        val dec = s.bigMapLayerDecision
+        val layerLine = when {
+            dec?.confirmed == true -> "✓ ${s.layerName ?: if (dec.isSurface) "Поверхность" else (dec.layerId ?: "Этаж")}"
+            g != null -> "? Этаж: неизвестен"
+            else -> s.message
+        }
+        return "$coordsLine\n$layerLine"
+    }
+    if (s.position != null) {
+        val coordsLine = String.format(java.util.Locale.US, "%s (%.0f, %.0f)", s.position.space, s.position.x, s.position.y)
+        val layerLine = s.layerName ?: s.layer ?: if (s.layerMode == "not_supported") "Слой: н/д" else "Этаж: неизвестен"
+        return "$coordsLine\n$layerLine"
+    }
+    return s.message
 }
 
 object LiveTrackingStatus {

@@ -132,8 +132,8 @@ object BigMapLayerDetector {
             return LayerDecision(null, false, "unknown", "layer column out of bounds", confirmed = false)
         }
 
-        val y0 = (height * 0.25).toInt().coerceIn(0, height - 1)
-        val y1 = (height * 0.80).toInt().coerceIn(y0 + 1, height)
+        val y0 = (height * 0.20).toInt().coerceIn(0, height - 1)
+        val y1 = (height * 0.85).toInt().coerceIn(y0 + 1, height)
         val step = maxOf(1, height / 540)
 
         val rowCounts = IntArray((y1 - y0 + step - 1) / step)

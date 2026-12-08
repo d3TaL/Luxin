@@ -3290,7 +3290,10 @@ BigMapLayerClassification PackV2::classifyBigMapLayer(
     out.ncc = top.ncc_r;
     out.surf_score = top.surf_score;
 
-    if (top.in_ratio >= 0.68 && top.ncc_r >= 0.55 && m_surf >= 0.02 && m_run >= 0.03) {
+    const bool strong_layer = (top.in_ratio >= 0.68 && top.ncc_r >= 0.55 && m_surf >= 0.02 && m_run >= 0.03);
+    const bool clear_contrast_layer = (top.in_ratio >= 0.68 && top.in_ratio <= 1.15 &&
+                                       top.ncc_r >= 0.44 && m_surf >= 0.15 && m_run >= 0.025);
+    if (strong_layer || clear_contrast_layer) {
         out.mode = "layer";
         out.is_surface = false;
         out.layer_id = top.lm->info.id;

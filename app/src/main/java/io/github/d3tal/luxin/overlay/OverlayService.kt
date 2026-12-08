@@ -29,6 +29,7 @@ import io.github.d3tal.luxin.tracker.BigMapTrackerModeStore
 import io.github.d3tal.luxin.tracker.BigMapTestInfo
 import io.github.d3tal.luxin.tracker.LiveTrackingState
 import io.github.d3tal.luxin.tracker.LiveTrackingStatus
+import io.github.d3tal.luxin.tracker.formatCollapsedHud
 import io.github.d3tal.luxin.tracker.formatTrackingHud
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +223,7 @@ class OverlayService : Service() {
             gravity = Gravity.TOP or Gravity.END
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             x = 24
-            y = 140
+            y = 115
         }
 
         val statusText = TextView(this).apply {
@@ -368,11 +369,11 @@ class OverlayService : Service() {
 
         val collapsedSummaryText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTypeface(null, Typeface.BOLD)
-            setPadding(4, 4, 8, 4)
-            setSingleLine()
-            maxWidth = dp(96)
+            setPadding(4, 2, 8, 2)
+            maxLines = 2
+            maxWidth = dp(260)
             ellipsize = TextUtils.TruncateAt.END
             text = "Luxin HUD"
         }
@@ -420,7 +421,8 @@ class OverlayService : Service() {
                     val limit = if (MeasureSpec.getMode(spec) == MeasureSpec.UNSPECIFIED) cap else minOf(MeasureSpec.getSize(spec), cap)
                     return MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST)
                 }
-                super.onMeasure(atMost(widthMeasureSpec, dp(280)), atMost(heightMeasureSpec, heightCap))
+                val widthCap = if (isCollapsed) dp(340) else dp(280)
+                super.onMeasure(atMost(widthMeasureSpec, widthCap), atMost(heightMeasureSpec, heightCap))
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
@@ -444,14 +446,13 @@ class OverlayService : Service() {
                     trackButton.text = if (s.enabled) "■ Остановить трекер" else "▶ Трекер"
                     trackButton.isEnabled = CaptureService.isRunning.value
 
-                    val layerStr = s.layerName ?: s.layer ?: ""
-                    val posStr = if (s.position != null) "(${s.position.x.toInt()}, ${s.position.y.toInt()})" else ""
-                    collapsedSummaryText.text = when {
-                        !s.enabled -> "Трекер: выкл"
-                        s.position != null && layerStr.isNotBlank() -> "$layerStr $posStr"
-                        s.position != null -> "${s.position.space} $posStr"
-                        else -> s.message
-                    }
+                    collapsedSummaryText.text = formatCollapsedHud(s)
+                    collapsedSummaryText.setTextColor(when {
+                        s.status == "error" -> Color.rgb(255, 110, 110)
+                        s.screenMode == "big_map" && s.bigMapLayerDecision?.confirmed == true -> Color.rgb(165, 255, 180)
+                        s.screenMode == "big_map" && s.bigMapGeometry != null -> Color.rgb(255, 225, 120)
+                        else -> Color.WHITE
+                    })
                 }
             }
             scope.launch {

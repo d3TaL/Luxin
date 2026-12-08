@@ -114,4 +114,41 @@ class BigMapGeometryVersionTest {
         )
         assertNull(moving.contentLayer)
     }
+
+    @Test fun collapsedHudShowsFullCoordsAndFloorForBigMapAndMinimap() {
+        val g = requireNotNull(BigMapGeometryDecoder.decodeLiveV2(live()).geometry)
+        val confirmedFloor = LiveTrackingState(
+            enabled = true,
+            screenMode = "big_map",
+            bigMapGeometry = g,
+            bigMapGeometryMode = "tracking",
+            layer = "KUUVAHKI_UPPER",
+            layerName = "Бюро куувяхки · Верхний ярус",
+            layerMode = "known",
+            bigMapLayerDecision = LayerDecision("KUUVAHKI_UPPER", false, "layer", "confirmed", true, "Бюро куувяхки · Верхний ярус")
+        )
+        val txtConfirmed = formatCollapsedHud(confirmedFloor)
+        assertTrue(txtConfirmed.contains("twt702 (1460, 520)"))
+        assertTrue(txtConfirmed.contains("✓ Бюро куувяхки · Верхний ярус"))
+
+        val unconfirmed = confirmedFloor.copy(
+            layer = null,
+            layerName = null,
+            layerMode = "unknown",
+            bigMapLayerDecision = LayerDecision(null, false, "unknown", "disagreement", false, null)
+        )
+        assertTrue(formatCollapsedHud(unconfirmed).contains("? Этаж: неизвестен"))
+
+        val minimap = LiveTrackingState(
+            enabled = true,
+            screenMode = "minimap",
+            position = LivePosition("kzsd2", -123.4, 456.7, 1.0),
+            layer = "SAMBODHI_CHAMBER",
+            layerName = "Палата Просветления",
+            layerMode = "known"
+        )
+        val txtMm = formatCollapsedHud(minimap)
+        assertTrue(txtMm.contains("kzsd2 (-123, 457)"))
+        assertTrue(txtMm.contains("Палата Просветления"))
+    }
 }
