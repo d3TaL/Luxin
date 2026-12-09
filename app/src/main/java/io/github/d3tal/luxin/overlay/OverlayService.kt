@@ -321,14 +321,6 @@ class OverlayService : Service() {
             renderMap(LiveTrackingStatus.state.value)
         }
 
-        var bigMapMode = BigMapTrackerModeStore.load(this)
-        val modeButton = hudButton("Большая карта: ${bigMapMode.name}") { }.apply {
-            setOnClickListener {
-                bigMapMode = bigMapMode.next()
-                CaptureService.setBigMapMode(this@OverlayService, bigMapMode)
-                text = "Большая карта: ${bigMapMode.name}"
-            }
-        }
         fun predictionLabel() = "Экстраполяция: " + if (predict) "вкл" else "выкл"
         val predictionButton = hudButton(predictionLabel()) { }.apply {
             setOnClickListener {
@@ -388,7 +380,6 @@ class OverlayService : Service() {
             addView(trackingText)
             addView(trackButton)
             addView(debugButton)
-            addView(modeButton)
             addView(predictionButton)
             addView(testGridButton)
             addView(testPinButton)

@@ -1,7 +1,6 @@
 #include "luxin/split_tracker.hpp"
 #include "luxin/bigmap_detector.hpp"
 #include "luxin/bigmap_geometry.hpp"
-#include "luxin/bigmap_session.hpp"
 #include "luxin/bigmap_motion.hpp"
 #include "luxin/pack_v2.hpp"
 #include "motion_rgba.hpp"
@@ -37,7 +36,6 @@ struct NativeTrackerContext {
     std::shared_ptr<luxin::PackV2> pack_v2;
     std::unique_ptr<luxin::SplitTracker> tracker;
     std::unique_ptr<luxin::MinimapTrackerV2> minimap_v2;
-    luxin::BigMapSession bigmap{luxin::registerBigMap};
     luxin::BigMapMotionSession motion;
     luxin::motion::MotionUiGuard motion_ui;
     double unit_scale_override = 0.0;
@@ -162,58 +160,6 @@ using DiagnosticClock = std::chrono::steady_clock;
 
 double diagnosticMs(DiagnosticClock::time_point start) noexcept {
     return std::chrono::duration<double, std::milli>(DiagnosticClock::now() - start).count();
-}
-
-struct BigMapLogContext {
-    double timestamp;
-    int width;
-    int height;
-    double conversion_ms;
-};
-
-// Log only scalar quality/timing data. Never log pixels, reference paths, or JSON.
-void logBigMapDiagnostics(const luxin::BigMapSessionResult& result,
-    const BigMapLogContext& context, const char* stage, double session_ms = -1.0) noexcept {
-    const auto& f = result.follow;
-    LOGI("BigMap stage=%s ts=%.9f frame=%dx%d phase=%s mode=%s absolute=%d throttled=%d "
-        "reset=%s anchorExpired=%d anchorAgeS=%.3f gapS=%.3f sinceAttemptS=%.3f "
-        "follow=%s sparseOk=%d suspended=%d suspendedStill=%d followMs=%.1f movementPx=%.3f stable=%d convertMs=%.1f "
-        "features=%.1f match=%.1f validate=%.1f ms keypoints=%d sessionMs=%.1f "
-        "settle=%s settleMovementPx=%.3f settleStill=%d settleSpanS=%.3f settleMs=%.1f refresh=%s measuredMotion=%d "
-        "tolerated=%d",
-        stage, context.timestamp, context.width, context.height, result.phase.c_str(),
-        result.geometry.mode.c_str(), result.absolute_attempted, result.absolute_throttled,
-        result.reset_reason, result.anchor_expired, result.anchor_age_seconds,
-        result.observation_gap_seconds, result.since_attempt_seconds, f.outcome,
-        f.geometry_accepted, result.appearance_suspended, result.suspended_still_frames,
-        result.follow_ms, result.movement_px, result.stable_frames, context.conversion_ms,
-        result.registration.features_ms, result.registration.matching_ms,
-        result.registration.validation_ms, result.registration.query_features, session_ms,
-        result.acquisition_follow.outcome, result.acquisition_movement_px,
-        result.acquisition_still_frames, result.acquisition_still_seconds, result.acquisition_follow_ms,
-        result.refresh, result.measured_motion, result.appearance_tolerated);
-    if (f.current_keypoints < 0) return; // follow was not attempted
-    LOGI("BigMapFollow stage=%s ts=%.9f outcome=%s work=%dx%d kp=%d/%d desc=%d/%d "
-        "matches=%d inliers=%d ratio=%.5f grid=%d errorPx=%.4f scale=%.5f angleDeg=%.4f "
-        "hullFrac=%.5f overlap=%d overlapFrac=%.5f denseChanged=%d denseFrac=%.5f "
-        "tilesVisited=%d worstVisitedTile=%d,%d,%d,%d tileChanged=%d tileValid=%d tileFrac=%.5f pixelOutcome=%s",
-        stage, context.timestamp, f.outcome, f.working_size.width, f.working_size.height,
-        f.anchor_keypoints, f.current_keypoints, f.anchor_descriptors, f.current_descriptors,
-        f.matches, f.inliers, f.inlier_ratio, f.grid_cells, f.mean_error_px, f.scale, f.angle_degrees,
-        f.hull_fraction, f.overlap_pixels, f.overlap_fraction, f.changed_pixels, f.changed_fraction,
-        f.tiles_evaluated, f.worst_tile.x, f.worst_tile.y, f.worst_tile.width, f.worst_tile.height,
-        f.worst_tile_changed_pixels, f.worst_tile_valid_pixels, f.worst_tile_changed_fraction,
-        f.pixel_outcome);
-    for (size_t i = 0; i < f.controls.size(); ++i) {
-        const auto& c = f.controls[i];
-        LOGI("BigMapControl stage=%s ts=%.9f roi=%d rect=%d,%d,%d,%d mean=%.4f changed=%d pixels=%d frac=%.5f",
-            stage, context.timestamp, static_cast<int>(i), c.rect.x, c.rect.y, c.rect.width, c.rect.height,
-            c.mean_delta, c.changed_pixels, c.pixels, c.changed_fraction);
-    }
-}
-
-void logBeforeBigMapAbsolute(const luxin::BigMapSessionResult& result, void* context) noexcept {
-    logBigMapDiagnostics(result, *static_cast<const BigMapLogContext*>(context), "before_absolute");
 }
 
 } // namespace
@@ -350,123 +296,6 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeMotionGate(
     catch (const std::exception &) { ctx->motion_ui={}; return false; }
 }
 
-JNIEXPORT jstring JNICALL
-Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeRegisterBigMapV2(
-    JNIEnv* env, jobject, jlong handle, jobject bitmap, jdouble timestamp, jboolean debug_points
-) {
-    auto* ctx = reinterpret_cast<NativeTrackerContext*>(handle);
-    if (!ctx) {
-        LOGI("BigMapV2 stage=error ts=%.9f reason=closed_tracker", timestamp);
-        return env->NewStringUTF("{\"error\":\"closed tracker\"}");
-    }
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    if (!bitmap) {
-        ctx->bigmap.reset();
-        LOGI("BigMapV2 stage=error ts=%.9f reset=null_bitmap", timestamp);
-        return env->NewStringUTF("{\"error\":\"null bitmap\"}");
-    }
-    try {
-        const auto conversion_start = DiagnosticClock::now();
-        cv::Mat bgr;
-        if (!bitmapToBgrMat(env, bitmap, bgr)) {
-            ctx->bigmap.reset();
-            LOGI("BigMapV2 stage=error ts=%.9f reset=bitmap_read_failed", timestamp);
-            return env->NewStringUTF("{\"error\":\"cannot read bitmap\"}");
-        }
-        BigMapLogContext diagnostics{timestamp, bgr.cols, bgr.rows, diagnosticMs(conversion_start)};
-        const auto session_start = DiagnosticClock::now();
-        const auto result = ctx->bigmap.update(bgr, ctx->models, timestamp, logBeforeBigMapAbsolute, &diagnostics, debug_points);
-        const double session_ms = diagnosticMs(session_start);
-        const auto& g = result.geometry;
-        logBigMapDiagnostics(result, diagnostics, "return", session_ms);
-        std::ostringstream out;
-        out.imbue(std::locale::classic());
-        out << std::setprecision(17) << "{\"mode\":" << jsonString(g.mode)
-            << ",\"phase\":" << jsonString(result.phase)
-            << ",\"version\":2,\"measuredMotion\":" << (result.measured_motion ? "true" : "false");
-        if (g.mode == "found") {
-            if (result.phase == "tracking") {
-                recordBigMapSoftHint(ctx, g);
-            }
-            out << ",\"v2\":{"
-                << "\"space\":" << jsonString(g.space)
-                << ",\"reference\":" << jsonString(g.reference)
-                << ",\"frameWidth\":" << g.frame_width
-                << ",\"frameHeight\":" << g.frame_height
-                << ",\"timestampSeconds\":" << g.timestamp_seconds
-                << ",\"inliers\":" << g.inliers
-                << ",\"matches\":" << g.matches
-                << ",\"errorPx\":" << g.error_px
-                << ",\"support\":" << g.support
-                << ",\"matrix\":[";
-            for (int i = 0; i < 6; ++i) {
-                if (i) out << ',';
-                out << g.matrix.at<double>(i / 3, i % 3);
-            }
-            out << ']';
-            if (debug_points && (result.phase == "tracking" || result.measured_motion) && !result.follow.debug_points.empty()) {
-                out << ",\"framePoints\":[";
-                bool first = true;
-                for (const auto p : result.follow.debug_points) {
-                    if (!first) out << ',';
-                    first = false;
-                    out << p.x * double(g.frame_width) / result.follow.working_size.width << ','
-                        << p.y * double(g.frame_height) / result.follow.working_size.height;
-                }
-                out << ']';
-            }
-            out << "}";
-        }
-        out << '}';
-        return env->NewStringUTF(out.str().c_str());
-    } catch (const std::exception&) {
-        ctx->bigmap.reset();
-        LOGI("BigMapV2 stage=error ts=%.9f reset=registration_exception", timestamp);
-        return env->NewStringUTF("{\"error\":\"big-map registration failed\"}");
-    }
-}
-
-JNIEXPORT jstring JNICALL
-Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeSnapshotBigMap(
-    JNIEnv* env, jobject /*thiz*/, jlong handle
-) {
-    auto* ctx = reinterpret_cast<NativeTrackerContext*>(handle);
-    if (!ctx) {
-        LOGI("BigMapSnapshot stage=error reason=closed_tracker");
-        return env->NewStringUTF("{\"error\":\"closed tracker\"}");
-    }
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    const auto result = ctx->bigmap.snapshot();
-    const auto& g = result.geometry;
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << std::setprecision(17) << "{\"mode\":" << jsonString(g.mode)
-        << ",\"phase\":" << jsonString(result.phase)
-        << ",\"version\":2"
-        << ",\"snapshot_revision\":" << result.snapshot_revision;
-    if (g.mode == "found") {
-        out << ",\"v2\":{"
-            << "\"space\":" << jsonString(g.space)
-            << ",\"reference\":" << jsonString(g.reference)
-            << ",\"frameWidth\":" << g.frame_width
-            << ",\"frameHeight\":" << g.frame_height
-            << ",\"timestampSeconds\":" << g.timestamp_seconds
-            << ",\"inliers\":" << g.inliers
-            << ",\"matches\":" << g.matches
-            << ",\"errorPx\":" << g.error_px
-            << ",\"support\":" << g.support
-            << ",\"matrix\":[";
-        for (int i = 0; i < 6; ++i) {
-            if (i) out << ',';
-            out << g.matrix.at<double>(i / 3, i % 3);
-        }
-        out << ']';
-        out << "}";
-    }
-    out << '}';
-    return env->NewStringUTF(out.str().c_str());
-}
-
 JNIEXPORT jboolean JNICALL
 Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeIsBigMap(
     JNIEnv* env, jobject /*thiz*/, jobject bitmap
@@ -547,7 +376,6 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeReset(
     if (ctx->minimap_v2) {
         ctx->minimap_v2->reset();
     }
-    ctx->bigmap.reset();
     ctx->motion.reset();
     LOGI("BigMap stage=reset reason=tracker_reset");
 }
@@ -577,7 +405,6 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeLoadPackV2(
         ctx->pack_v2 = std::move(pack);
         ctx->minimap_v2 = std::make_unique<luxin::MinimapTrackerV2>(ctx->pack_v2, ctx->unit_scale);
         ctx->pending_bigmap_hint = {};
-        ctx->bigmap.reset();
         ctx->motion.setPackV2(ctx->pack_v2);
         LOGI("BigMap stage=reset reason=reference_added schemaVersion=2 layers=%zu chunks=%zu bmFeatures=%zu nativeMs=%.1f",
              ctx->pack_v2->layerCount(), ctx->pack_v2->chunkCount(), ctx->pack_v2->totalBigMapFeatures(),
@@ -596,7 +423,6 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeResetBigMap(
     auto* ctx = reinterpret_cast<NativeTrackerContext*>(handle);
     if (!ctx) return;
     std::lock_guard<std::mutex> lock(ctx->mutex);
-    ctx->bigmap.reset();
     ctx->motion.reset();
     LOGI("BigMap stage=reset reason=bigmap_reset");
 }
@@ -650,7 +476,6 @@ Java_io_github_d3tal_luxin_tracker_NativeSplitTracker_nativeAddLayerReferenceFro
             ctx->motion.setPackV2(nullptr);
         }
         ctx->models.push_back(std::move(ref));
-        ctx->bigmap.reset();
         ctx->motion.reset();
         LOGI("BigMap stage=reset reason=reference_added");
         ctx->tracker = std::make_unique<luxin::SplitTracker>(ctx->models, ctx->unit_scale);

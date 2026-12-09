@@ -13,17 +13,21 @@ class BigMapGeometryTest {
 
     private val validFoundJson = """
         {
+            "version": 2,
             "mode": "found",
-            "space": "twt702",
-            "reference": "surface-ref",
-            "matrix": [1.5, 0.0, 100.0, 0.0, 1.5, 200.0],
-            "frameWidth": 1560,
-            "frameHeight": 720,
-            "timestampSeconds": 10.5,
-            "inliers": 24,
-            "matches": 30,
-            "errorPx": 0.85,
-            "support": 0.35
+            "phase": "tracking",
+            "v2": {
+                "space": "twt702",
+                "reference": "surface-ref",
+                "matrix": [1.5, 0.0, 100.0, 0.0, 1.5, 200.0],
+                "frameWidth": 1560,
+                "frameHeight": 720,
+                "timestampSeconds": 10.5,
+                "inliers": 24,
+                "matches": 30,
+                "errorPx": 0.85,
+                "support": 0.35
+            }
         }
     """.trimIndent()
 
@@ -146,7 +150,7 @@ class BigMapGeometryTest {
     @Test
     fun unknownModesReturnNullGeometryPreservingMode() {
         for (unknownMode in listOf("unknown", "pending", "custom_mode")) {
-            val json = """{"mode":"$unknownMode"}"""
+            val json = """{"version":2,"mode":"$unknownMode","phase":"acquiring"}"""
             val decoded = BigMapGeometryDecoder.decode(json)
             assertEquals(unknownMode, decoded.mode)
             assertNull(decoded.geometry)
@@ -168,10 +172,11 @@ class BigMapGeometryTest {
         assertNull(BigMapGeometryDecoder.decode(missingError).geometry)
 
         // Missing support (valid JSON without support property)
-        val parsedJson = Json.parseToJsonElement(validFoundJson).jsonObject
-        val missingSupport = JsonObject(parsedJson.filterKeys { it != "support" }).toString()
-        val parsedMissingSupport = Json.parseToJsonElement(missingSupport).jsonObject
-        assertTrue("support" !in parsedMissingSupport)
+        val parsedRoot = Json.parseToJsonElement(validFoundJson).jsonObject
+        val v2Obj = parsedRoot["v2"]!!.jsonObject
+        val v2WithoutSupport = JsonObject(v2Obj.filterKeys { it != "support" })
+        val missingSupport = JsonObject(parsedRoot.toMutableMap().apply { put("v2", v2WithoutSupport) }).toString()
+        assertTrue("support" !in v2WithoutSupport)
         assertNull(BigMapGeometryDecoder.decode(missingSupport).geometry)
 
         // Inliers below minimum 12
@@ -285,11 +290,7 @@ class BigMapGeometryTest {
 
     @Test
     fun validFoundTrackingDecodesGeometry() {
-        val trackingJson = validFoundJson.replace(
-            "\"mode\": \"found\",",
-            "\"mode\": \"found\",\n            \"phase\": \"tracking\","
-        )
-        val decoded = BigMapGeometryDecoder.decode(trackingJson)
+        val decoded = BigMapGeometryDecoder.decode(validFoundJson)
         assertEquals("found", decoded.mode)
         assertEquals("tracking", decoded.phase)
         val geometry = decoded.geometry
@@ -303,10 +304,7 @@ class BigMapGeometryTest {
     @Test
     fun foundMovingConfirmingAcquiringReturnsNullGeometry() {
         for (phase in listOf("moving", "confirming", "acquiring", "unknown_phase")) {
-            val json = validFoundJson.replace(
-                "\"mode\": \"found\",",
-                "\"mode\": \"found\",\n            \"phase\": \"$phase\","
-            )
+            val json = validFoundJson.replace("\"phase\": \"tracking\"", "\"phase\": \"$phase\"")
             val decoded = BigMapGeometryDecoder.decode(json)
             assertEquals("found", decoded.mode)
             assertEquals(phase, decoded.phase)
@@ -316,10 +314,9 @@ class BigMapGeometryTest {
 
     @Test
     fun nonfoundWithResidualMatrixPhaseConfirmingDropped() {
-        val nonfoundConfirming = validFoundJson.replace(
-            "\"mode\": \"found\",",
-            "\"mode\": \"rejected\",\n            \"phase\": \"confirming\","
-        )
+        val nonfoundConfirming = validFoundJson
+            .replace("\"mode\": \"found\"", "\"mode\": \"rejected\"")
+            .replace("\"phase\": \"tracking\"", "\"phase\": \"confirming\"")
         val decoded = BigMapGeometryDecoder.decode(nonfoundConfirming)
         assertEquals("rejected", decoded.mode)
         assertEquals("confirming", decoded.phase)
@@ -327,16 +324,30 @@ class BigMapGeometryTest {
     }
 
     @Test
-    fun legacyValidUnchangedDefaultAbsolutePhase() {
-        val decoded = BigMapGeometryDecoder.decode(validFoundJson)
-        assertEquals("found", decoded.mode)
-        assertEquals("absolute", decoded.phase)
-        assertNotNull(decoded.geometry)
+    fun legacyV1PayloadIsRejected() {
+        val legacyV1 = """
+            {
+                "mode": "found",
+                "space": "twt702",
+                "reference": "surface-ref",
+                "matrix": [1.5, 0.0, 100.0, 0.0, 1.5, 200.0],
+                "frameWidth": 1560,
+                "frameHeight": 720,
+                "timestampSeconds": 10.5,
+                "inliers": 24,
+                "matches": 30,
+                "errorPx": 0.85,
+                "support": 0.35
+            }
+        """.trimIndent()
+        val decoded = BigMapGeometryDecoder.decode(legacyV1)
+        assertEquals("rejected", decoded.mode)
+        assertNull(decoded.geometry)
     }
 
     @Test
     fun malformedFoundWithConfirmingPhaseNeverExposesGeometry() {
-        val malformedConfirming = """{"mode":"found","phase":"confirming"}"""
+        val malformedConfirming = """{"version":2,"mode":"found","phase":"confirming"}"""
         val decoded = BigMapGeometryDecoder.decode(malformedConfirming)
         assertEquals("found", decoded.mode)
         assertEquals("confirming", decoded.phase)

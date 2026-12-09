@@ -11,15 +11,6 @@ class BigMapMotionTest {
     private fun wire(fields: String = body + motion, phase: String = "tracking") =
         """{"version":2,"mode":"found","phase":"$phase","v2":{$fields}}"""
 
-    @Test fun modeDefaultsToLegacyAndRoundTripsStoredValue() {
-        for (unknown in listOf(null, "", "motion", "future")) assertEquals(BigMapTrackerMode.LEGACY, BigMapTrackerMode.fromStored(unknown))
-        for (mode in BigMapTrackerMode.entries) {
-            assertEquals(mode, BigMapTrackerMode.fromStored(mode.name))
-            assertEquals(mode, mode.next().next())
-            assertNotEquals(mode, mode.next())
-        }
-    }
-
     @Test fun motionFieldsAreOptionalForLegacyButValidatedTogether() {
         val legacy = requireNotNull(BigMapGeometryDecoder.decodeLiveV2(wire(body)).geometry)
         assertNull(legacy.velocity)
@@ -127,40 +118,5 @@ class BigMapMotionTest {
         assertEquals(Publication.OBSOLETE, publishTrackingResult(mismatchedNs, 7, 7, frame, 10, 5,
             10100000000L, null) { published = it })
         assertNull(published?.bigMapGeometry)
-    }
-
-    @Test fun realModeTransitionInvalidatesHeldResultAndResetsBeforeNextFrame() {
-        val selection = BigMapModeSelection()
-        val worker = BigMapWorkerRevision()
-        var revision = 1L
-        val events = mutableListOf<String>()
-        fun prepare() = worker.observe(revision, selection) { events.add("reset_both") }
-        fun switch(mode: BigMapTrackerMode) = selection.change(mode) {
-            revision++
-            events.add("invalidate")
-        }
-        assertTrue(prepare())
-        val frame = BigMapFrame(worker.revision, 5, 10000000000L, 780, 360)
-        val state = LiveTrackingState(enabled = true, bigMapGeometry =
-            BigMapGeometryDecoder.decodeLiveV2(wire()).geometry)
-        val completion = {
-            publishTrackingResult(state, 7, 7, frame, revision, 5, 10100000000L, null) {
-                assertNull(it.bigMapGeometry)
-            }
-        }
-        assertTrue(switch(BigMapTrackerMode.MOTION))
-        assertTrue(switch(BigMapTrackerMode.LEGACY))
-        assertFalse(switch(BigMapTrackerMode.LEGACY))
-        assertEquals(Publication.OBSOLETE, completion()) // double toggle before completion
-        assertTrue(prepare())
-        assertFalse(prepare())
-        assertEquals(listOf("reset_both", "invalidate", "invalidate", "reset_both"), events)
-        assertEquals(revision, worker.revision)
-        switch(BigMapTrackerMode.MOTION)
-        assertTrue(prepare())
-        assertEquals(BigMapTrackerMode.MOTION, worker.mode)
-        val fresh = frame.copy(revision = worker.revision)
-        assertEquals(Publication.CURRENT, publishTrackingResult(state, 7, 7, fresh, revision, 5,
-            10100000000L, null) { assertNotNull(it.bigMapGeometry) })
     }
 }

@@ -1,14 +1,29 @@
 #pragma once
 
-#include "luxin/bigmap_session.hpp"
+#include "luxin/bigmap_geometry.hpp"
 #include "luxin/pack_v2.hpp"
 
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace luxin {
+
+struct BigMapFollowDebug {
+    cv::Size working_size;
+    std::vector<cv::Point2f> debug_points; // accepted inlier destinations in working-image pixels, max 48
+};
+
+struct BigMapSessionResult {
+    BigMapGeometry geometry;
+    std::string phase = "acquiring";
+    bool measured_motion = false;
+    BigMapFollowDebug follow;
+};
 
 struct BigMapMotionStep {
     const char *reason = "no_previous_frame";

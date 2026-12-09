@@ -45,10 +45,6 @@ import io.github.d3tal.luxin.tracker.BigMapFrame
 import io.github.d3tal.luxin.tracker.Publication
 import io.github.d3tal.luxin.tracker.publishTrackingResult
 import io.github.d3tal.luxin.tracker.bigMapGeometryRemainingMs
-import io.github.d3tal.luxin.tracker.BigMapTrackerMode
-import io.github.d3tal.luxin.tracker.BigMapTrackerModeStore
-import io.github.d3tal.luxin.tracker.BigMapModeSelection
-import io.github.d3tal.luxin.tracker.BigMapWorkerRevision
 import io.github.d3tal.luxin.tracker.LiveTrackingCadence
 import io.github.d3tal.luxin.tracker.LiveProcessingRate
 import io.github.d3tal.luxin.tracker.ReferencePackStore
@@ -136,7 +132,6 @@ class CaptureService : Service() {
     private var receivedContentSize = false
     @Volatile private var capturedContentVisible = true
     @Volatile private var trackingRevision = 0L
-    private var bigMapModeSelection = BigMapModeSelection()
     private var trackingJob: Job? = null
     private var geometryExpiryJob: Job? = null
     // Epoch and status publications are confined to Main, preventing late native results after Stop.
@@ -179,8 +174,6 @@ class CaptureService : Service() {
         const val ACTION_TAKE_SNAPSHOT = "io.github.d3tal.luxin.capture.ACTION_TAKE_SNAPSHOT"
         const val ACTION_TRACK_START = "io.github.d3tal.luxin.capture.ACTION_TRACK_START"
         const val ACTION_TRACK_STOP = "io.github.d3tal.luxin.capture.ACTION_TRACK_STOP"
-        private const val ACTION_BIGMAP_MODE = "io.github.d3tal.luxin.capture.ACTION_BIGMAP_MODE"
-        private const val EXTRA_BIGMAP_MODE = "extra_bigmap_mode"
         const val ACTION_DUMP_START = "io.github.d3tal.luxin.capture.ACTION_DUMP_START"
         const val ACTION_DUMP_STOP = "io.github.d3tal.luxin.capture.ACTION_DUMP_STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"
@@ -213,14 +206,6 @@ class CaptureService : Service() {
             context.startService(Intent(context, CaptureService::class.java).apply { action = ACTION_TRACK_STOP })
         }
 
-        fun setBigMapMode(context: Context, mode: BigMapTrackerMode) {
-            if (!isRunning.value) { BigMapTrackerModeStore.save(context, mode); return }
-            context.startService(Intent(context, CaptureService::class.java).apply {
-                action = ACTION_BIGMAP_MODE
-                putExtra(EXTRA_BIGMAP_MODE, mode.name)
-            })
-        }
-
         fun startFrameDump(context: Context) {
             context.startService(Intent(context, CaptureService::class.java).apply { action = ACTION_DUMP_START })
         }
@@ -241,7 +226,6 @@ class CaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        bigMapModeSelection = BigMapModeSelection(BigMapTrackerModeStore.load(this))
         requireNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(
             NotificationChannel(CHANNEL, "Luxin Screen Capture", NotificationManager.IMPORTANCE_LOW)
         )
@@ -266,21 +250,6 @@ class CaptureService : Service() {
             }
             ACTION_TRACK_STOP -> {
                 stopLiveTracking()
-                if (!_isRunning.value) stopSelf()
-            }
-            ACTION_BIGMAP_MODE -> {
-                val mode = BigMapTrackerMode.fromStored(intent.getStringExtra(EXTRA_BIGMAP_MODE))
-                bigMapModeSelection.change(mode) {
-                    // Main-thread invalidation happens before the worker can publish a late JNI result.
-                    // The same serialized owner resets BOTH native sessions at its next revision check.
-                    trackingRevision++
-                    BigMapTrackerModeStore.save(this, mode)
-                    geometryExpiryJob?.cancel()
-                    if (LiveTrackingStatus.state.value.enabled)
-                        LiveTrackingStatus.publish(LiveTrackingState(enabled = true, status = "paused",
-                            message = "Режим большой карты: ${mode.name}; новая привязка"))
-                    Log.d(TAG, "BigMap invalidate=tracker_mode rev=$trackingRevision")
-                }
                 if (!_isRunning.value) stopSelf()
             }
             ACTION_DUMP_START -> {
@@ -721,7 +690,7 @@ class CaptureService : Service() {
                 val names = pack.manifest.layers.associate { "${it.space}/${it.id}" to it.name }
                 var lastTimestamp = 0L
                 var lastGeneration = -1L
-                val workerRevision = BigMapWorkerRevision()
+                var lastRevision = -1L
                 var previousProcessMs = 0L
                 var displayShortSide = -1
                 var paused = true
@@ -739,7 +708,7 @@ class CaptureService : Service() {
                 suspend fun waiting(message: String, width: Int = 0, height: Int = 0, screenMode: String = "unknown",
                                     reason: String) {
                     minimapRejectStreak = 0
-                    Log.d(TAG, "BigMap waiting=$reason epoch=$epoch gen=$lastGeneration rev=${workerRevision.revision} " +
+                    Log.d(TAG, "BigMap waiting=$reason epoch=$epoch gen=$lastGeneration rev=$lastRevision " +
                         "lastTsNs=$lastTimestamp screen=$screenMode " +
                         "resetBigMap=${screenMode != "big_map" && screenMode != "big_map_pending"} resetAll=${!paused}")
                     if (screenMode != "big_map" && screenMode != "big_map_pending") {
@@ -759,15 +728,16 @@ class CaptureService : Service() {
                     ensureActive()
                     val loopStart = SystemClock.elapsedRealtime()
                     val frameRevision = trackingRevision
-                    if (workerRevision.revision != frameRevision) stopProducer()
-                    workerRevision.observe(frameRevision, bigMapModeSelection) {
+                    if (lastRevision != frameRevision) {
+                        stopProducer()
                         lastGate = -1L
                         minimapRejectStreak = 0
-                        Log.d(TAG, "BigMap reset=revision epoch=$epoch old=${workerRevision.revision} new=$frameRevision")
+                        Log.d(TAG, "BigMap reset=revision epoch=$epoch old=$lastRevision new=$frameRevision")
                         engine.reset()
                         bigMap.reset()
                         lastScreenMode = "unknown"
                         bigMapRate.reset()
+                        lastRevision = frameRevision
                     }
                     if (!capturedContentVisible || snapshotBusy.get()) {
                         stopProducer()
@@ -777,7 +747,7 @@ class CaptureService : Service() {
                         continue
                     }
                     val readStart = SystemClock.elapsedRealtime()
-                    val pipeline = workerRevision.mode == BigMapTrackerMode.MOTION && lastScreenMode == "big_map" &&
+                    val pipeline = lastScreenMode == "big_map" &&
                         synchronized(imageLock) { frameDumper?.isCapturing() != true }
                     if (!pipeline) stopProducer()
                     if (pipeline && motionSlot == null) {
@@ -840,7 +810,6 @@ class CaptureService : Service() {
                     val k = frame.height.toFloat() / shortSide
                     val ring = RingCalibration(screenRing.cx * k, screenRing.cy * k, screenRing.r * k)
                     val bitmapStart = SystemClock.elapsedRealtime()
-                    val motion = workerRevision.mode == BigMapTrackerMode.MOTION
                     val checkGate = !pipeline || needsMotionGate(lastScreenMode == "big_map" && frame.generation == lastGeneration,
                         lastGate, frame.timestampNs)
                     val holder = lazy {
@@ -910,12 +879,11 @@ class CaptureService : Service() {
                                 val observed = BigMapFrame(frameRevision, frame.generation, frame.timestampNs, frame.width, frame.height)
                                  val rawGeometry = if (pipeline)
                                      engine.motionRgba(frame.bytes,frame.width,frame.height,frame.stride,frame.timestampNs,frame.generation,OverlayService.showTrackingPoints)
-                                 else if (motion)
-                                    engine.bigMapMotionUpdateJson(bitmap, frame.timestampNs, frame.generation, OverlayService.showTrackingPoints)
-                                else engine.registerBigMapV2Json(bitmap, frame.timestampNs / 1_000_000_000.0, OverlayService.showTrackingPoints)
+                                 else
+                                     engine.bigMapMotionUpdateJson(bitmap, frame.timestampNs, frame.generation, OverlayService.showTrackingPoints)
                                  val decoded = BigMapGeometryDecoder.decodeLiveV2(rawGeometry)
                                  val nativeElapsed = SystemClock.elapsedRealtime()-start
-                                  if (motion && decoded.geometry == null && !checkGate) lastGate = -1L
+                                 if (decoded.geometry == null && !checkGate) lastGate = -1L
                                 // A return log is NOT publication: cancellation/freshness gates below are unchanged.
                                 Log.d(TAG, "BigMapV2 stage=native_return $diagnosticKey phase=${decoded.phase} mode=${decoded.mode} version=${decoded.version} " +
                                     "callDecodeMs=${SystemClock.elapsedRealtime() - start}")
@@ -976,7 +944,7 @@ class CaptureService : Service() {
                                     } ?: emptyList()
                                     publishLive(epoch, candidateState.copy(visibleBigMapMarkers = visibleMarkers),
                                          frame = observed)
-                                     Log.d(TAG,"BigMap stage=cycle tsNs=${frame.timestampNs} mode=${workerRevision.mode.name} " +
+                                     Log.d(TAG,"BigMap stage=cycle tsNs=${frame.timestampNs} mode=MOTION " +
                                          "readMs=$readMs bitmapMs=$bitmapMs gateMs=$gateMs nativeMs=$nativeElapsed " +
                                           "lkMs=${decoded.timings?.lkMs ?: -1} ransacMs=${decoded.timings?.ransacMs ?: -1} fallbackMs=${decoded.timings?.fallbackMs ?: -1} " +
                                           "publishMs=${SystemClock.elapsedRealtime()-pubStart} loopMs=${if(lastBegin<0) -1 else loopStart-lastBegin} idleMs=$idleMs")

@@ -186,37 +186,30 @@ private data class NativeBigMapGeometry(
 object BigMapGeometryDecoder {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun decode(raw: String) = decode(raw, requiredVersion = null)
-    fun decodeStrictV1(raw: String) = decode(raw, requiredVersion = 1)
+    fun decode(raw: String) = decodeLiveV2(raw)
 
-    /** Only live registerBigMapV2Json results, never a legacy result or a cached snapshot. */
-    fun decodeLiveV2(raw: String) = decode(raw, requiredVersion = 2)
-
-    private fun rejected(version: Int) = DecodedBigMapGeometry("rejected", null, "rejected", version)
-
-    private fun decode(raw: String, requiredVersion: Int?): DecodedBigMapGeometry {
-        var version = 1
+    /** Decodes live v2 big-map motion responses; rejects legacy v1 or snapshot envelopes. */
+    fun decodeLiveV2(raw: String): DecodedBigMapGeometry {
+        var version = 2
         return try {
             val root = json.parseToJsonElement(raw) as? JsonObject ?: return rejected(version)
             val header = json.decodeFromJsonElement<NativeBigMapHeader>(root)
             version = header.version
-            if (version !in 1..2 || (requiredVersion != null && version != requiredVersion) ||
-                "error" in root || "snapshot_revision" in root) return rejected(version)
+            if (version != 2 || "error" in root || "snapshot_revision" in root) return rejected(version)
 
-            val phase = header.phase ?: if (version == 1) "absolute" else return rejected(version)
-            // Older v2 producers could echo the previous matrix as moving/found. Only the
-            // explicit evidence from a complete, current-frame follow opts into moving geometry.
-            val confirmed = phase == "tracking" || (version == 2 && phase == "moving" && header.measuredMotion) ||
-                (version == 1 && phase == "absolute")
-            if (header.mode != "found" || !confirmed) return DecodedBigMapGeometry(header.mode, null, phase, version,header.timings)
+            val phase = header.phase ?: return rejected(version)
+            val confirmed = phase == "tracking" || (phase == "moving" && header.measuredMotion)
+            if (header.mode != "found" || !confirmed) return DecodedBigMapGeometry(header.mode, null, phase, version, header.timings)
 
-            val body = if (version == 1) root else root["v2"] as? JsonObject ?: return rejected(version)
+            val body = root["v2"] as? JsonObject ?: return rejected(version)
             val parsed = json.decodeFromJsonElement<NativeBigMapGeometry>(body)
             val geometry = parsed.validated(version)
-            val contentLayer = if (version == 2 && phase == "tracking") parsed.contentLayer else null
+            val contentLayer = if (phase == "tracking") parsed.contentLayer else null
             DecodedBigMapGeometry("found", geometry, phase, version, header.timings, contentLayer)
         } catch (_: IllegalArgumentException) {
             rejected(version)
         }
     }
+
+    private fun rejected(version: Int) = DecodedBigMapGeometry("rejected", null, "rejected", version)
 }

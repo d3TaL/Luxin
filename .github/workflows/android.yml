@@ -26,8 +26,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopencv-dev python3-opencv
       - run: pkg-config --modversion opencv4
       - run: cmake -S tracker -B tracker/build-debug -DCMAKE_BUILD_TYPE=Debug
-      - run: cmake --build tracker/build-debug --target test_bigmap_session test_bigmap_geometry test_bigmap_detector test_bigmap_motion bigmap_motion_frames pack_v2_baseline test_pack_v2_baseline -j2
-      - run: ctest --test-dir tracker/build-debug --output-on-failure -R '^(test_bigmap_session|test_bigmap_geometry|test_bigmap_detector|test_bigmap_motion|test_pack_v2_baseline)$'
+      - run: cmake --build tracker/build-debug --target test_split_tracker test_bigmap_geometry test_bigmap_detector test_bigmap_motion bigmap_motion_frames pack_v2_baseline test_pack_v2_baseline -j2
+      - run: ctest --test-dir tracker/build-debug --output-on-failure -R '^(test_split_tracker|test_bigmap_geometry|test_bigmap_detector|test_bigmap_motion|test_pack_v2_baseline)$'
       - run: /usr/bin/python3 -I spike/test_bigmap_motion_frames.py tracker/build-debug/bigmap_motion_frames
 
   bigmap-motion-tsan:

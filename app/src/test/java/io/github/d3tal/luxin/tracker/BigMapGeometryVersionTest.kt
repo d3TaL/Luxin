@@ -33,9 +33,8 @@ class BigMapGeometryVersionTest {
     }
 
     @Test fun onlyTheMatchingWireVersionCanExposeGeometry() {
-        assertNotNull(BigMapGeometryDecoder.decodeStrictV1(legacy).geometry)
+        assertNull(BigMapGeometryDecoder.decode(legacy).geometry)
         assertNull(BigMapGeometryDecoder.decodeLiveV2(legacy).geometry)
-        assertNull(BigMapGeometryDecoder.decodeStrictV1(live()).geometry)
         assertEquals(BigMapGeometryDecoder.decodeLiveV2(live()), BigMapGeometryDecoder.decode(live()))
         val unknown = BigMapGeometryDecoder.decodeLiveV2(live().replace("\"version\":2", "\"version\":3"))
         assertEquals(3, unknown.version)
