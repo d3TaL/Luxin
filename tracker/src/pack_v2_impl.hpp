@@ -2941,8 +2941,10 @@ LayerDecision PackV2::classifyMinimapLayer(
         return d;
     }
 
+    std::vector<const LayerMeta*> filtered;
     std::vector<cv::Mat> images;
     std::vector<cv::Mat> footprints;
+    filtered.reserve(available.size());
     images.reserve(available.size());
     footprints.reserve(available.size());
     const double angle = fix.rotation * (CV_PI / 180.0);
@@ -2956,12 +2958,30 @@ LayerDecision PackV2::classifyMinimapLayer(
         M.at<double>(0, 0) = a;  M.at<double>(0, 1) = -b; M.at<double>(0, 2) = cx - (a * mm.lx - b * mm.ly);
         M.at<double>(1, 0) = b;  M.at<double>(1, 1) = a;  M.at<double>(1, 2) = cy - (b * mm.lx + a * mm.ly);
         const cv::Mat Mt = lm->scaledMatrixForThumb(M);
-        cv::Mat w_gray, w_act, bin_act;
-        cv::warpAffine(lm->thumbGrayMat(), w_gray, Mt, mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_LINEAR);
+        cv::Mat w_gray, w_act, bin_act, masked_act;
         cv::warpAffine(lm->thumbActiveMat(), w_act, Mt, mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_NEAREST);
         cv::threshold(w_act, bin_act, 127, 255, cv::THRESH_BINARY);
+        cv::bitwise_and(bin_act, mm.mask, masked_act);
+        const bool is_surf = (lm->info.id.rfind("surface_", 0) == 0);
+        if (!is_surf && cv::countNonZero(masked_act) < gates.min_active_pixels) {
+            continue;
+        }
+        cv::warpAffine(lm->thumbGrayMat(), w_gray, Mt, mm.gray.size(), cv::WARP_INVERSE_MAP | cv::INTER_LINEAR);
+        filtered.push_back(lm);
         images.push_back(std::move(w_gray));
         footprints.push_back(std::move(bin_act));
+    }
+    if (filtered.empty()) {
+        LayerDecision d;
+        d.reason = "no active layer pixels in minimap";
+        return d;
+    }
+    if (filtered.size() == 1) {
+        LayerDecision d;
+        d.layer = filtered[0]->info.id;
+        d.mode = "known";
+        d.reason = "single active layer for position";
+        return d;
     }
 
     auto [evidence, reason] = appearanceErrors(mm.gray, images, footprints, mm.mask, gates);
@@ -2970,8 +2990,8 @@ LayerDecision PackV2::classifyMinimapLayer(
         d.reason = reason;
         return d;
     }
-    for (size_t i = 0; i < available.size(); ++i) {
-        evidence[i].layer = available[i]->info.id;
+    for (size_t i = 0; i < filtered.size(); ++i) {
+        evidence[i].layer = filtered[i]->info.id;
     }
     std::sort(evidence.begin(), evidence.end(), [](const LayerScore& a, const LayerScore& b) {
         return a.error < b.error;
@@ -2983,8 +3003,14 @@ LayerDecision PackV2::classifyMinimapLayer(
     d.error = best.error;
     d.margin = margin;
     d.evidence = evidence;
-    if (best.error > gates.max_layer_error || margin < gates.min_layer_margin ||
-        best.correlation < gates.min_layer_correlation || best.active_pixels < gates.min_active_pixels) {
+    const bool strong_corr_win = (best.error <= gates.max_layer_error &&
+                                  best.correlation >= 0.50 &&
+                                  (best.correlation - runner.correlation) >= 0.15 &&
+                                  margin >= 3.0 &&
+                                  best.active_pixels >= gates.min_active_pixels);
+    if (!strong_corr_win &&
+        (best.error > gates.max_layer_error || margin < gates.min_layer_margin ||
+         best.correlation < gates.min_layer_correlation || best.active_pixels < gates.min_active_pixels)) {
         d.reason = "weak or ambiguous floor appearance";
         return d;
     }

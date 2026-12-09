@@ -790,7 +790,7 @@ std::pair<std::vector<LayerScore>, std::string> appearanceErrors(
     const int cols = query_gray.cols;
 
     std::vector<double> q_vals;
-    std::vector<uint16_t> group_vals;
+    std::vector<uint64_t> group_vals;
     std::vector<std::vector<double>> model_vals(m_count);
     std::vector<std::vector<bool>> model_active(m_count);
 
@@ -803,13 +803,13 @@ std::pair<std::vector<LayerScore>, std::string> appearanceErrors(
             }
             double min_p = std::numeric_limits<double>::infinity();
             double max_p = -std::numeric_limits<double>::infinity();
-            uint16_t bitset = 0;
+            uint64_t bitset = 0;
             for (size_t i = 0; i < m_count; ++i) {
                 const double pv = static_cast<double>(predictions[i].at<uchar>(y, x));
                 min_p = std::min(min_p, pv);
                 max_p = std::max(max_p, pv);
-                if (active_masks[i].at<uchar>(y, x) > 0) {
-                    bitset |= static_cast<uint16_t>(1u << i);
+                if (active_masks[i].at<uchar>(y, x) > 0 && i < 64) {
+                    bitset |= (uint64_t{1} << i);
                 }
             }
             if ((max_p - min_p) > 8.0 && bitset != 0) {
@@ -817,7 +817,7 @@ std::pair<std::vector<LayerScore>, std::string> appearanceErrors(
                 group_vals.push_back(bitset);
                 for (size_t i = 0; i < m_count; ++i) {
                     model_vals[i].push_back(static_cast<double>(predictions[i].at<uchar>(y, x)));
-                    model_active[i].push_back((bitset & static_cast<uint16_t>(1u << i)) != 0);
+                    model_active[i].push_back(i < 64 && ((bitset & (uint64_t{1} << i)) != 0));
                 }
             }
         }
@@ -828,7 +828,7 @@ std::pair<std::vector<LayerScore>, std::string> appearanceErrors(
         return {{}, "no visible layer difference"};
     }
 
-    std::map<uint16_t, std::vector<size_t>> region_indices;
+    std::map<uint64_t, std::vector<size_t>> region_indices;
     for (size_t idx = 0; idx < n; ++idx) {
         region_indices[group_vals[idx]].push_back(idx);
     }
@@ -838,7 +838,7 @@ std::pair<std::vector<LayerScore>, std::string> appearanceErrors(
             regions.push_back(std::move(kv.second));
         }
     }
-    if (regions.size() < 2) {
+    if (regions.empty()) {
         return {{}, "insufficient independent floor regions"};
     }
 

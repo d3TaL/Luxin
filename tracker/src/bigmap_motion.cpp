@@ -647,6 +647,8 @@ struct BigMapMotionSession::State {
             ts_ns = -1;
         }
     } layer_latch;
+    std::optional<BigMapRegistrationHint> recovery_hint;
+    int64_t recovery_hint_ts = -1;
 
     void invalidate(bool new_context = true, bool tracking_loss = false) {
         ++epoch;
@@ -659,6 +661,8 @@ struct BigMapMotionSession::State {
         if (!tracking_loss) {
             first_failure = -1;
             bound_space.clear();
+            recovery_hint.reset();
+            recovery_hint_ts = -1;
             snapshot.reset(); // keep future: reset/pause/resize can never be bridged
         }
     }
@@ -755,6 +759,14 @@ struct BigMapMotionSession::State {
                         }
                     }
                 }
+            } else if (recovery_hint && recovery_hint_ts >= 0 && ts >= recovery_hint_ts &&
+                       (ts - recovery_hint_ts) <= 3000000000LL) {
+                // One-shot local-first hint after LK tracking loss (e.g. floor switch on isolated island);
+                // preferred_reference is intentionally empty so all floors at the pose are verified,
+                // and fallback_to_global=true handles teleports/region switches on the same SIFT features.
+                hint = std::move(recovery_hint);
+                recovery_hint.reset();
+                recovery_hint_ts = -1;
             }
             auto stats = std::make_shared<WorkerStats>();
             worker_stats = stats;
@@ -811,6 +823,8 @@ struct BigMapMotionSession::State {
         e.target = candidate;
         e.identity = a;
         bound_space = a.space;
+        recovery_hint.reset();
+        recovery_hint_ts = -1;
         // Charge motion that happened AFTER this snapshot, even if SIFT took seconds.
         e.abs_ts = sample.ts;
         e.abs_path = sample.path;
@@ -948,6 +962,8 @@ struct BigMapMotionSession::State {
                     const auto frame_size = e.size;
                     invalidate(false, true);
                     bound_space.clear();
+                    recovery_hint.reset();
+                    recovery_hint_ts = -1;
                     e.size = frame_size;
                     e.masks.prepare(gray.size());
                     e.record(ts, gray, now_pyr);
@@ -1023,6 +1039,26 @@ struct BigMapMotionSession::State {
                 if (gap > kBridge || e.failures >= kFailures) {
                     out.lost = true;
                     out.lost_reason = gap > kBridge ? "bridge_expired" : "failures";
+                    if (e.applied && !bound_space.empty() && e.local_failures == 0) {
+                        const Pose predicted = e.chain * *e.applied;
+                        if (validSimilarity(predicted)) {
+                            const double sc = scaleOf(predicted);
+                            if (std::isfinite(sc) && sc > 1e-6) {
+                                const Pose inv = predicted.inv();
+                                const auto center = project(inv, {e.size.width * 0.5, e.size.height * 0.5});
+                                if (std::isfinite(center.x) && std::isfinite(center.y)) {
+                                    BigMapRegistrationHint h;
+                                    h.space = bound_space;
+                                    h.center_x = center.x;
+                                    h.center_y = center.y;
+                                    h.scale = sc;
+                                    h.fallback_to_global = true;
+                                    recovery_hint = std::move(h);
+                                    recovery_hint_ts = ts;
+                                }
+                            }
+                        }
+                    }
                     invalidate(false,true); // only an internal tracking rebase retains the outstanding snapshot
                     e.size = frame.size();
                     e.masks.prepare(gray.size());
