@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,6 +77,8 @@ import io.github.d3tal.luxin.data.KongyingSyncManager
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpCard
 import io.github.d3tal.luxin.diagnostics.DiagnosticLogExportCard
 import io.github.d3tal.luxin.diagnostics.PackV2BenchmarkCard
+import io.github.d3tal.luxin.overlay.GenshinLauncher
+import io.github.d3tal.luxin.overlay.OverlayPrefsStore
 import io.github.d3tal.luxin.overlay.OverlayService
 import io.github.d3tal.luxin.tracker.NativeSplitTracker
 import io.github.d3tal.luxin.tracker.ReferencePackStore
@@ -155,6 +158,7 @@ fun CaptureSpikeScreen() {
     val isCaptureActive by CaptureService.isRunning.collectAsStateWithLifecycle()
     val captureResult by CaptureService.latestResult.collectAsStateWithLifecycle()
     val syncSummary by KongyingSyncManager.syncState.collectAsStateWithLifecycle()
+    val overlayPrefs by OverlayPrefsStore.state.collectAsStateWithLifecycle()
 
     // Activity result launcher for MediaProjection permission
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
@@ -162,7 +166,18 @@ fun CaptureSpikeScreen() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             CaptureService.start(context, result.resultCode, result.data!!)
-            Toast.makeText(context, "Служба захвата запущена", Toast.LENGTH_SHORT).show()
+            if (Settings.canDrawOverlays(context) && !OverlayService.isShowing.value) {
+                OverlayService.start(context)
+            }
+            val prefs = OverlayPrefsStore.ensureLoaded(context)
+            if (prefs.autoLaunchGenshin) {
+                val launched = GenshinLauncher.launch(context)
+                if (!launched) {
+                    Toast.makeText(context, "Genshin Impact не найден на устройстве", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(context, "Служба захвата запущена", Toast.LENGTH_SHORT).show()
+            }
         } else {
             Toast.makeText(context, "Разрешение на захват отклонено", Toast.LENGTH_SHORT).show()
         }
@@ -196,6 +211,7 @@ fun CaptureSpikeScreen() {
     }
 
     LaunchedEffect(Unit) {
+        OverlayPrefsStore.load(context)
         val installed = try {
             withContext(Dispatchers.IO) { ReferencePackStore.loadInstalled(context.applicationContext) }
         } catch (e: CancellationException) {
@@ -473,6 +489,31 @@ fun CaptureSpikeScreen() {
                     ) {
                         Text("Остановить")
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Автооткрытие Genshin Impact",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "Сразу открывать игру и оверлей после согласия на захват",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = overlayPrefs.autoLaunchGenshin,
+                        onCheckedChange = { enabled ->
+                            OverlayPrefsStore.update(context) { it.copy(autoLaunchGenshin = enabled) }
+                        }
+                    )
                 }
             }
         }

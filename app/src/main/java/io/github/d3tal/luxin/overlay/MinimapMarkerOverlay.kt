@@ -1,0 +1,203 @@
+package io.github.d3tal.luxin.overlay
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.View
+import kotlin.math.roundToInt
+
+/**
+ * Passive Canvas overlay anchored over the calibrated minimap circle.
+ *
+ * Renders:
+ * 1. Projected Kongying markers inside the minimap circle in Genshin-styled circular badges
+ *    with smooth alpha fade toward the rim.
+ * 2. Optional gold calibration ring while adjusting minimap alignment.
+ * 3. Optional bright magenta ring for developer snapshot leak verification.
+ */
+class MinimapMarkerOverlay(context: Context) : View(context) {
+
+    private var ringRadiusPx: Float = 176f
+    private var markers: List<ProjectedMinimapMarker> = emptyList()
+    private var showCalibrationGuide: Boolean = false
+    private var showLeakTestRing: Boolean = false
+    private var iconResolver: ((Long) -> Bitmap?)? = null
+
+    private fun dp(value: Float) = value * resources.displayMetrics.density
+
+    private val clipPath = Path()
+    private val iconRect = RectF()
+    private val diamondPath = Path()
+
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(10, 10, 14)
+        style = Paint.Style.FILL
+    }
+    private val backdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(28, 27, 34)
+        style = Paint.Style.FILL
+    }
+    private val exactRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(211, 188, 142) // Genshin gold #D3BC8E
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+    }
+    private val genericRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(154, 168, 194)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.25f)
+    }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    // Calibration guide (Genshin gold)
+    private val calFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(38, 211, 188, 142)
+        style = Paint.Style.FILL
+    }
+    private val calStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 211, 188, 142)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+    }
+    private val calCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 236, 229, 216)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.25f)
+    }
+
+    // Legacy magenta leak-test ring (developer diagnostics only)
+    private val leakFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(35, 255, 0, 255)
+        style = Paint.Style.FILL
+    }
+    private val leakStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = OverlayService.TEST_MARKER_COLOR
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val leakCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 255, 255, 0)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+
+    /** Harmonious palette for marker center emblems until Kongying icon bitmaps are cached. */
+    private val itemPalette = intArrayOf(
+        Color.rgb(211, 188, 142), // gold
+        Color.rgb(112, 214, 176), // anemo teal
+        Color.rgb(122, 184, 245), // hydro blue
+        Color.rgb(242, 179, 102), // geo amber
+        Color.rgb(186, 146, 240), // electro violet
+        Color.rgb(240, 128, 128), // pyro coral
+        Color.rgb(154, 219, 118)  // dendro leaf
+    )
+
+    val hasVisibleContent: Boolean
+        get() = markers.isNotEmpty() || showCalibrationGuide || showLeakTestRing
+
+    fun setRingRadius(radiusPx: Float) {
+        if (ringRadiusPx != radiusPx) {
+            ringRadiusPx = radiusPx
+            invalidate()
+        }
+    }
+
+    fun setMarkers(newMarkers: List<ProjectedMinimapMarker>) {
+        markers = newMarkers
+        invalidate()
+    }
+
+    fun setGuides(calibrationGuide: Boolean, leakTestRing: Boolean) {
+        if (showCalibrationGuide != calibrationGuide || showLeakTestRing != leakTestRing) {
+            showCalibrationGuide = calibrationGuide
+            showLeakTestRing = leakTestRing
+            invalidate()
+        }
+    }
+
+    fun setIconResolver(resolver: ((Long) -> Bitmap?)?) {
+        iconResolver = resolver
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = ringRadiusPx
+
+        if (markers.isNotEmpty()) {
+            val saved = canvas.save()
+            clipPath.reset()
+            clipPath.addCircle(cx, cy, (r - dp(1f)).coerceAtLeast(1f), Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            try {
+                drawMarkers(canvas, cx, cy)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+
+        if (showCalibrationGuide) {
+            canvas.drawCircle(cx, cy, r, calFillPaint)
+            canvas.drawCircle(cx, cy, r, calStrokePaint)
+            val arm = dp(12f)
+            canvas.drawLine(cx - arm, cy, cx + arm, cy, calCrossPaint)
+            canvas.drawLine(cx, cy - arm, cx, cy + arm, calCrossPaint)
+        } else if (showLeakTestRing) {
+            canvas.drawCircle(cx, cy, r, leakFillPaint)
+            canvas.drawCircle(cx, cy, r, leakStrokePaint)
+            canvas.drawLine(cx - 24f, cy, cx + 24f, cy, leakCrossPaint)
+            canvas.drawLine(cx, cy - 24f, cx, cy + 24f, leakCrossPaint)
+        }
+    }
+
+    private fun drawMarkers(canvas: Canvas, cx: Float, cy: Float) {
+        val badgeRadius = dp(7.5f)
+        val innerRadius = dp(3.5f)
+        val shadowOffset = dp(1f)
+        val resolver = iconResolver
+
+        for (item in markers) {
+            val mx = cx + item.offsetX
+            val my = cy + item.offsetY
+            val a = item.alpha.coerceIn(0f, 1f)
+
+            shadowPaint.alpha = (115f * a).roundToInt()
+            canvas.drawCircle(mx, my + shadowOffset, badgeRadius + dp(0.8f), shadowPaint)
+
+            backdropPaint.alpha = (232f * a).roundToInt()
+            canvas.drawCircle(mx, my, badgeRadius, backdropPaint)
+
+            val ringPaint = if (item.layerMatch == MinimapLayerMatch.EXACT) exactRingPaint else genericRingPaint
+            ringPaint.alpha = (240f * a).roundToInt()
+            canvas.drawCircle(mx, my, badgeRadius, ringPaint)
+
+            val bitmap = resolver?.invoke(item.record.iconId)
+            if (bitmap != null && !bitmap.isRecycled) {
+                val inset = badgeRadius * 0.72f
+                iconRect.set(mx - inset, my - inset, mx + inset, my + inset)
+                bitmapPaint.alpha = (255f * a).roundToInt()
+                canvas.drawBitmap(bitmap, null, iconRect, bitmapPaint)
+            } else {
+                val color = itemPalette[(item.record.itemId.hashCode() and 0x7FFFFFFF) % itemPalette.size]
+                glyphPaint.color = color
+                glyphPaint.alpha = (245f * a).roundToInt()
+                diamondPath.reset()
+                diamondPath.moveTo(mx, my - innerRadius)
+                diamondPath.lineTo(mx + innerRadius, my)
+                diamondPath.lineTo(mx, my + innerRadius)
+                diamondPath.lineTo(mx - innerRadius, my)
+                diamondPath.close()
+                canvas.drawPath(diamondPath, glyphPaint)
+            }
+        }
+    }
+}

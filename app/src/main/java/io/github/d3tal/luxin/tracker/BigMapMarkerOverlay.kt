@@ -30,24 +30,28 @@ import kotlin.math.sin
 class BigMapMarkerOverlay(context: Context) : View(context) {
 
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.BLUE
+        color = android.graphics.Color.rgb(28, 27, 34) // Genshin dark disc #1C1B22
         style = Paint.Style.FILL
     }
     private val selectedOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = android.graphics.Color.rgb(211, 188, 142) // Genshin gold ring #D3BC8E
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 3f
+    }
+    private val selectedCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(236, 229, 216) // Warm cream core
+        style = Paint.Style.FILL
     }
     private val otherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.rgb(150, 150, 150) // gray
+        color = android.graphics.Color.rgb(44, 43, 51)
         style = Paint.Style.FILL
-        alpha = 180
+        alpha = 165
     }
     private val otherOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.rgb(100, 100, 100)
+        color = android.graphics.Color.rgb(152, 149, 160)
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        alpha = 180
+        alpha = 165
     }
 
     private var markers: List<BigMapMarkerWithLayer> = emptyList()
@@ -202,6 +206,7 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
                     if (markerWithLayer.isSelectedLayer) {
                         canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
                         canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx * 0.36f, selectedCorePaint)
                     } else {
                         canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
                         canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)

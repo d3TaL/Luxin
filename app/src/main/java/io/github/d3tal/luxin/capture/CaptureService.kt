@@ -3,6 +3,7 @@ package io.github.d3tal.luxin.capture
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -29,6 +31,7 @@ import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpStatus
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumper
 import io.github.d3tal.luxin.diagnostics.DumpPhase
 import io.github.d3tal.luxin.diagnostics.DumpStopReason
+import io.github.d3tal.luxin.overlay.LuxinQuickSettingsTile
 import io.github.d3tal.luxin.overlay.MinimapCalibrationStore
 import io.github.d3tal.luxin.overlay.OverlayService
 import io.github.d3tal.luxin.overlay.RingCalibration
@@ -174,6 +177,7 @@ class CaptureService : Service() {
         const val ACTION_TAKE_SNAPSHOT = "io.github.d3tal.luxin.capture.ACTION_TAKE_SNAPSHOT"
         const val ACTION_TRACK_START = "io.github.d3tal.luxin.capture.ACTION_TRACK_START"
         const val ACTION_TRACK_STOP = "io.github.d3tal.luxin.capture.ACTION_TRACK_STOP"
+        const val ACTION_TRACK_TOGGLE = "io.github.d3tal.luxin.capture.ACTION_TRACK_TOGGLE"
         const val ACTION_DUMP_START = "io.github.d3tal.luxin.capture.ACTION_DUMP_START"
         const val ACTION_DUMP_STOP = "io.github.d3tal.luxin.capture.ACTION_DUMP_STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"
@@ -252,6 +256,16 @@ class CaptureService : Service() {
                 stopLiveTracking()
                 if (!_isRunning.value) stopSelf()
             }
+            ACTION_TRACK_TOGGLE -> {
+                if (trackingJob?.isActive == true) {
+                    stopLiveTracking()
+                } else if (_isRunning.value) {
+                    startLiveTracking()
+                } else {
+                    LiveTrackingStatus.publish(LiveTrackingState(status = "error", message = "Сначала запустите захват экрана"))
+                    stopSelf()
+                }
+            }
             ACTION_DUMP_START -> {
                 if (_isRunning.value) startFrameDump() else {
                     BigMapFrameDumpStatus.publish(
@@ -281,11 +295,7 @@ class CaptureService : Service() {
         receivedContentSize = false
         capturedContentVisible = true
         try {
-            val notification = Notification.Builder(this, CHANNEL)
-                .setContentTitle("Luxin Capture Active")
-                .setContentText("Снимок доступен через HUD поверх игры")
-                .setSmallIcon(android.R.drawable.ic_menu_camera).build()
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            startForeground(NOTIFICATION_ID, buildNotification(trackingActive = false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
             val projection = requireNotNull(manager.getMediaProjection(resultCode, data))
             projection.registerCallback(projectionCallback, mainHandler)
@@ -304,6 +314,7 @@ class CaptureService : Service() {
                 generation++
             }
             _isRunning.value = true
+            LuxinQuickSettingsTile.requestUpdate(this)
             mainHandler.postDelayed({ if (_isRunning.value) captureFrame(false) }, 800)
         } catch (e: Exception) {
             reportError("${e.javaClass.simpleName}: ${e.message}")
@@ -652,9 +663,49 @@ class CaptureService : Service() {
         }
     }
 
+    private fun buildNotification(trackingActive: Boolean): Notification {
+        val menuPending = PendingIntent.getService(
+            this,
+            101,
+            Intent(this, OverlayService::class.java).apply { action = OverlayService.ACTION_TOGGLE_MENU },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val trackPending = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, CaptureService::class.java).apply { action = ACTION_TRACK_TOGGLE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopAllPending = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, OverlayService::class.java).apply { action = OverlayService.ACTION_STOP_ALL },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val trackLabel = if (trackingActive) "Стоп трекер" else "Старт трекер"
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle("Luxin — оверлей активен")
+            .setContentText(if (trackingActive) "Трекер работает поверх игры" else "Захват активен · трекер выключен")
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null as Icon?, "Меню", menuPending).build())
+            .addAction(Notification.Action.Builder(null as Icon?, trackLabel, trackPending).build())
+            .addAction(Notification.Action.Builder(null as Icon?, "Выключить всё", stopAllPending).build())
+            .build()
+    }
+
+    private fun refreshNotification(trackingActive: Boolean) {
+        if (!_isRunning.value) return
+        runCatching {
+            requireNotNull(getSystemService(NotificationManager::class.java))
+                .notify(NOTIFICATION_ID, buildNotification(trackingActive))
+        }
+    }
+
     private fun startLiveTracking() {
         if (trackingJob?.isActive == true) return
         val epoch = ++trackingEpoch
+        refreshNotification(trackingActive = true)
         Log.d(TAG, "BigMap lifecycle=start epoch=$epoch rev=$trackingRevision")
         LiveTrackingStatus.publish(LiveTrackingState(enabled = true, status = "loading", message = "Загрузка эталонов…"))
         trackingJob = scope.launch {
@@ -1078,6 +1129,7 @@ class CaptureService : Service() {
         trackingJob?.cancel()
         trackingJob = null
         LiveTrackingStatus.publish(LiveTrackingState())
+        refreshNotification(trackingActive = false)
         Log.d(TAG, "BigMap lifecycle=stop epoch=$trackingEpoch rev=$trackingRevision")
     }
 
@@ -1159,6 +1211,7 @@ class CaptureService : Service() {
         if (stopping) return
         stopping = true
         _isRunning.value = false
+        LuxinQuickSettingsTile.requestUpdate(this)
         stopFrameDump(DumpStopReason.CAPTURE_STOPPED)
         stopLiveTracking()
         mainHandler.removeCallbacksAndMessages(null)

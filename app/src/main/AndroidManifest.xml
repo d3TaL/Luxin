@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="com.miHoYo.GenshinImpact" />
+        <package android:name="com.miHoYo.Yuanshen" />
+        <package android:name="com.miHoYo.GenshinImpact.bilibili" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@android:drawable/sym_def_app_icon"
@@ -33,6 +39,20 @@
         <service
             android:name=".overlay.OverlayService"
             android:exported="false" />
+
+        <service
+            android:name=".overlay.LuxinQuickSettingsTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_compass"
+            android:label="Luxin"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
 
     </application>
 
