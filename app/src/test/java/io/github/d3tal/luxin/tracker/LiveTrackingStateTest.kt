@@ -60,9 +60,9 @@ class LiveTrackingStateTest {
     }
 
     @Test fun bigMapGeometryIsNotPlayerPositionOrFloor() {
-        val geometry = BigMapGeometryDecoder.decode("""{"mode":"found","space":"twt702","reference":"surface-ref",
+        val geometry = BigMapGeometryDecoder.decode("""{"mode":"found","phase":"tracking","version":2,"v2":{"space":"twt702","reference":"surface-ref",
             "matrix":[1.0,0.0,20.0,0.0,1.0,30.0],"frameWidth":1560,"frameHeight":720,
-            "timestampSeconds":1.0,"inliers":20,"matches":25,"errorPx":0.5,"support":0.4}""").geometry
+            "timestampSeconds":1.0,"inliers":20,"matches":25,"errorPx":0.5,"support":0.4}}""").geometry
         val state = LiveTrackingState(enabled = true, screenMode = "big_map", bigMapGeometry = geometry,
             bigMapGeometryMode = "found")
         assertNotNull(state.bigMapGeometry)
@@ -133,14 +133,14 @@ class LiveTrackingStateTest {
 
     @Test fun acquisitionSettlingNeverMakesGeometryCurrentAcrossPauseOrRestart() {
         // Settling is only a native scheduling gate, not permission to publish a matrix.
-        val acquiring = BigMapGeometryDecoder.decode("""{"mode":"rejected","phase":"acquiring"}""")
+        val acquiring = BigMapGeometryDecoder.decode("""{"mode":"rejected","phase":"acquiring","version":2}""")
         assertNull(acquiring.geometry)
         assertEquals("acquiring", acquiring.phase)
         val frameNs = 10_000_000_000L
-        val decoded = BigMapGeometryDecoder.decode("""{"mode":"found","phase":"tracking",
+        val decoded = BigMapGeometryDecoder.decode("""{"mode":"found","phase":"tracking","version":2,"v2":{
             "space":"twt702","reference":"settled-test","matrix":[1.0,0.0,0.0,0.0,1.0,0.0],
             "frameWidth":1560,"frameHeight":720,"timestampSeconds":10.0,
-            "inliers":24,"matches":30,"errorPx":0.5,"support":0.4}""")
+            "inliers":24,"matches":30,"errorPx":0.5,"support":0.4}}""")
         assertNotNull(decoded.geometry)
         // A brief hide/show after settling and before native completion changes revision.
         assertFalse(bigMapFrameIsCurrent(7, 8, 2, 2, frameNs, frameNs + 200_000_000))
