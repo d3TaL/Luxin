@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
@@ -48,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.d3tal.luxin.capture.CaptureResult
+import io.github.d3tal.luxin.data.FilterPresetSummary
+import io.github.d3tal.luxin.data.OverlayDataSnapshot
 import io.github.d3tal.luxin.tracker.LiveTrackingState
 import io.github.d3tal.luxin.tracker.formatTrackingHud
 import io.github.d3tal.luxin.ui.theme.LuxinOverlayColors
@@ -59,6 +63,9 @@ data class OverlayPanelCallbacks(
     val onToggleTracker: () -> Unit,
     val onToggleMinimapLayer: () -> Unit,
     val onToggleBigMapLayer: () -> Unit,
+    val onToggleShowCollected: () -> Unit,
+    val onTogglePreset: (Long) -> Unit,
+    val onDisableAllPresets: () -> Unit,
     val onToggleDeveloperMode: (Boolean) -> Unit,
     val onOpenApp: () -> Unit,
     val onStopAll: () -> Unit,
@@ -87,6 +94,7 @@ data class DevHudSnapshot(
 fun OverlayPanelHost(
     uiState: OverlayUiState,
     liveState: LiveTrackingState,
+    dataSnapshot: OverlayDataSnapshot,
     captureRunning: Boolean,
     calibration: RingCalibration,
     shortSidePx: Int,
@@ -131,6 +139,12 @@ fun OverlayPanelHost(
                 uiState = uiState,
                 liveState = liveState,
                 captureRunning = captureRunning,
+                callbacks = callbacks
+            )
+            ActiveOverlayPanel.FILTERS -> OverlayFiltersPanel(
+                modifier = panelModifier,
+                uiState = uiState,
+                presets = dataSnapshot.presets,
                 callbacks = callbacks
             )
             ActiveOverlayPanel.CALIBRATION -> OverlayCalibrationPanel(
@@ -367,6 +381,13 @@ private fun OverlayMenuPanel(
             // Secondary menu rows
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 MenuActionRow(
+                    icon = Icons.Default.FilterList,
+                    label = "Фильтры",
+                    badge = if (uiState.activePresetCount > 0) "активно: ${uiState.activePresetCount}" else "все",
+                    accent = uiState.activePresetCount > 0,
+                    onClick = { callbacks.onNavigatePanel(ActiveOverlayPanel.FILTERS) }
+                )
+                MenuActionRow(
                     icon = Icons.Default.GpsFixed,
                     label = "Калибровка кольца",
                     onClick = { callbacks.onNavigatePanel(ActiveOverlayPanel.CALIBRATION) }
@@ -492,6 +513,7 @@ private fun LayerChip(
 private fun MenuActionRow(
     icon: ImageVector,
     label: String,
+    badge: String? = null,
     accent: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -511,8 +533,206 @@ private fun MenuActionRow(
             text = label,
             style = LuxinOverlayTypography.Body.copy(color = tint),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
+        if (!badge.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = badge,
+                style = LuxinOverlayTypography.Caption.copy(
+                    color = if (accent) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CreamMuted
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayFiltersPanel(
+    modifier: Modifier,
+    uiState: OverlayUiState,
+    presets: List<FilterPresetSummary>,
+    callbacks: OverlayPanelCallbacks
+) {
+    OverlayCardFrame(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OverlayPanelHeader(
+                title = "Фильтры",
+                onBack = { callbacks.onNavigatePanel(ActiveOverlayPanel.MENU) },
+                onClose = callbacks.onDismiss
+            )
+
+            // Layers section
+            Text(text = "Слои", style = LuxinOverlayTypography.Caption)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LayerChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Миникарта",
+                    icon = Icons.Default.MyLocation,
+                    selected = uiState.preferences.showMinimapMarkers,
+                    onClick = callbacks.onToggleMinimapLayer
+                )
+                LayerChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Карта",
+                    icon = Icons.Default.Map,
+                    selected = uiState.preferences.showBigMapMarkers,
+                    onClick = callbacks.onToggleBigMapLayer
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(LuxinOverlayColors.CardSurface)
+                    .clickable(onClick = callbacks.onToggleShowCollected)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Собранные приглушённо",
+                    style = LuxinOverlayTypography.Body,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = uiState.preferences.showCollectedDimmed,
+                    onCheckedChange = { callbacks.onToggleShowCollected() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = LuxinOverlayColors.PanelSurfaceSolid,
+                        checkedTrackColor = LuxinOverlayColors.GoldAccent,
+                        uncheckedThumbColor = LuxinOverlayColors.CreamMuted,
+                        uncheckedTrackColor = LuxinOverlayColors.PanelSurfaceSolid
+                    )
+                )
+            }
+
+            HorizontalDivider(color = LuxinOverlayColors.Divider)
+
+            // Presets section
+            val activeCount = presets.count { it.enabled }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (activeCount == 0) "Пресеты · показаны все метки"
+                    else "Пресеты · активно $activeCount",
+                    style = LuxinOverlayTypography.Caption,
+                    modifier = Modifier.weight(1f)
+                )
+                if (activeCount > 0) {
+                    Text(
+                        text = "Показать все",
+                        style = LuxinOverlayTypography.Caption.copy(
+                            color = LuxinOverlayColors.GoldAccent,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = callbacks.onDisableAllPresets)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (presets.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LuxinOverlayColors.CardSurface)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Пресеты пока не созданы. Синхронизируйте базу Kongying или соберите свой набор в приложении.",
+                        style = LuxinOverlayTypography.Caption
+                    )
+                    OverlaySmallButton(
+                        label = "Настроить в приложении",
+                        modifier = Modifier.fillMaxWidth(),
+                        accent = true,
+                        onClick = callbacks.onOpenApp
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (preset in presets) {
+                        val shape = RoundedCornerShape(12.dp)
+                        val bg = if (preset.enabled) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
+                        val border = if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clip(shape)
+                                .background(bg)
+                                .border(1.dp, border, shape)
+                                .clickable { callbacks.onTogglePreset(preset.id) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (preset.enabled) LuxinOverlayColors.GoldAccent
+                                        else LuxinOverlayColors.PanelSurfaceSolid
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder,
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (preset.enabled) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = LuxinOverlayColors.PanelSurfaceSolid,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = preset.name,
+                                style = LuxinOverlayTypography.Body.copy(
+                                    color = if (preset.enabled) LuxinOverlayColors.CreamText else LuxinOverlayColors.CreamSecondary,
+                                    fontWeight = if (preset.enabled) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${preset.itemIds.size}",
+                                style = LuxinOverlayTypography.Mono
+                            )
+                        }
+                    }
+                }
+                OverlaySmallButton(
+                    label = "Редактор пресетов в приложении",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = callbacks.onOpenApp
+                )
+            }
+        }
     }
 }
 

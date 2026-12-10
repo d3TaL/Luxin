@@ -21,7 +21,8 @@ data class ProjectedMinimapMarker(
     val offsetY: Float,
     val distanceRatio: Float,
     val alpha: Float,
-    val layerMatch: MinimapLayerMatch
+    val layerMatch: MinimapLayerMatch,
+    val isCollected: Boolean = false
 )
 
 /**
@@ -39,6 +40,9 @@ object MinimapMarkerFilter {
 
     /** Alpha multiplier for legacy underground markers without a specific floor id. */
     const val GENERIC_UNDERGROUND_ALPHA = 0.55f
+
+    /** Alpha multiplier for collected markers when "show collected dimmed" is enabled. */
+    const val COLLECTED_DIM_ALPHA = 0.38f
 
     /** Default cap to keep dense areas legible and rendering fast. */
     const val DEFAULT_MAX_MARKERS = 80
@@ -71,6 +75,9 @@ object MinimapMarkerFilter {
         calibration: RingCalibration,
         displayShortSide: Int,
         allowedItemIds: Set<Long>? = null,
+        collectedMarkerIds: Set<Long> = emptySet(),
+        hiddenMarkerIds: Set<Long> = emptySet(),
+        showCollectedDimmed: Boolean = false,
         maxMarkers: Int = DEFAULT_MAX_MARKERS,
         queryRect: (space: String, minX: Double, minY: Double, maxX: Double, maxY: Double) -> List<LocalMarkerRecord> =
             KongyingMarkerStore::markersInRect
@@ -98,6 +105,9 @@ object MinimapMarkerFilter {
 
         val projected = ArrayList<ProjectedMinimapMarker>(minOf(candidates.size, maxMarkers))
         for (record in candidates) {
+            if (record.id in hiddenMarkerIds) continue
+            val collected = record.id in collectedMarkerIds
+            if (collected && !showCollectedDimmed) continue
             if (allowedItemIds != null && record.itemId !in allowedItemIds) continue
             if (!record.x.isFinite() || !record.y.isFinite()) continue
             val layerMatch = matchLayer(record, activeLayer) ?: continue
@@ -111,10 +121,13 @@ object MinimapMarkerFilter {
 
             val distanceRatio = (dist / calibration.r).coerceIn(0f, 1f)
             val baseAlpha = edgeFadeAlpha(distanceRatio)
-            val finalAlpha = if (layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+            var finalAlpha = if (layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
                 baseAlpha * GENERIC_UNDERGROUND_ALPHA
             } else {
                 baseAlpha
+            }
+            if (collected) {
+                finalAlpha *= COLLECTED_DIM_ALPHA
             }
             if (finalAlpha <= 0.02f) continue
 
@@ -125,7 +138,8 @@ object MinimapMarkerFilter {
                     offsetY = offsetY,
                     distanceRatio = distanceRatio,
                     alpha = finalAlpha,
-                    layerMatch = layerMatch
+                    layerMatch = layerMatch,
+                    isCollected = collected
                 )
             )
         }

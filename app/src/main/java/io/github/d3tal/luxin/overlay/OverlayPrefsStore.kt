@@ -15,6 +15,7 @@ object OverlayPrefsStore {
     private const val KEY_HANDLE_Y = "handle_y_fraction"
     private const val KEY_SHOW_MINIMAP = "show_minimap_markers"
     private const val KEY_SHOW_BIGMAP = "show_bigmap_markers"
+    private const val KEY_SHOW_COLLECTED = "show_collected_dimmed"
     private const val KEY_DEV_MODE = "developer_mode"
     private const val KEY_AUTO_LAUNCH = "auto_launch_genshin"
     private const val KEY_CARD_PLACEMENT = "marker_card_placement"
@@ -44,6 +45,7 @@ object OverlayPrefsStore {
             handleYFraction = yFraction,
             showMinimapMarkers = prefs.getBoolean(KEY_SHOW_MINIMAP, true),
             showBigMapMarkers = prefs.getBoolean(KEY_SHOW_BIGMAP, true),
+            showCollectedDimmed = prefs.getBoolean(KEY_SHOW_COLLECTED, false),
             developerMode = prefs.getBoolean(KEY_DEV_MODE, false),
             autoLaunchGenshin = prefs.getBoolean(KEY_AUTO_LAUNCH, false),
             markerCardPlacement = placement
@@ -67,6 +69,7 @@ object OverlayPrefsStore {
             .putFloat(KEY_HANDLE_Y, updated.handleYFraction)
             .putBoolean(KEY_SHOW_MINIMAP, updated.showMinimapMarkers)
             .putBoolean(KEY_SHOW_BIGMAP, updated.showBigMapMarkers)
+            .putBoolean(KEY_SHOW_COLLECTED, updated.showCollectedDimmed)
             .putBoolean(KEY_DEV_MODE, updated.developerMode)
             .putBoolean(KEY_AUTO_LAUNCH, updated.autoLaunchGenshin)
             .putString(KEY_CARD_PLACEMENT, updated.markerCardPlacement.name)

@@ -70,6 +70,7 @@ object KongyingSyncManager {
 
             _syncState.value = _syncState.value.copy(status = "Загрузка списка областей (areas)...")
             val areas = fetchAreas(token)
+            KongyingCatalogStore.saveAreasCache(context, areas)
             val areaById = areas.associateBy { it.id }
 
             _syncState.value = _syncState.value.copy(status = "Загрузка индекса предметов (items MD5)...")
@@ -85,7 +86,10 @@ object KongyingSyncManager {
                 val decoded = gunzipToString(chunkBytes)
                 allItems += json.decodeFromString(ListSerializer(KongyingItem.serializer()), decoded)
             }
-            val itemById = allItems.associateBy { it.id }
+            val dedupItems = allItems.associateBy { it.id }.values.toList()
+            val itemById = dedupItems.associateBy { it.id }
+            KongyingCatalogStore.update(areas, dedupItems)
+            OverlayDataRepository.seedStarterPresetsIfEmpty(context, dedupItems)
 
             _syncState.value = _syncState.value.copy(status = "Загрузка индекса меток (markers MD5)...")
             val markerMd5s = fetchMd5List(token, "/api/marker_doc/list_page_bin_md5")
@@ -102,28 +106,7 @@ object KongyingSyncManager {
                 val decoded = gunzipToString(chunkBytes)
                 val rawMarkers = json.decodeFromString(ListSerializer(KongyingMarkerDto.serializer()), decoded)
                 for (dto in rawMarkers) {
-                    val firstLink = dto.itemList.firstOrNull() ?: continue
-                    val item = itemById[firstLink.itemId]
-                    val areaId = item?.areaId ?: 0L
-                    val areaCode = areaById[areaId]?.code ?: ""
-                    val space = areaSpaceOverrides[areaCode] ?: "twt702"
-                    val coords = dto.position.split(",")
-                    if (coords.size != 2) continue
-                    val x = coords[0].trim().toDoubleOrNull() ?: continue
-                    val y = coords[1].trim().toDoubleOrNull() ?: continue
-                    val ug = dto.extra?.underground
-                    parsedRecords += LocalMarkerRecord(
-                        id = dto.id,
-                        title = dto.markerTitle,
-                        x = x,
-                        y = y,
-                        itemId = firstLink.itemId,
-                        iconId = firstLink.iconId,
-                        areaId = areaId,
-                        space = space,
-                        isUnderground = ug?.isUnderground == true,
-                        levels = ug?.regionLevels.orEmpty()
-                    )
+                    toLocalMarkerRecord(dto, itemById, areaById)?.let { parsedRecords += it }
                 }
             }
 
@@ -150,6 +133,35 @@ object KongyingSyncManager {
             _syncState.value = failed
             failed
         }
+    }
+
+    internal fun toLocalMarkerRecord(
+        dto: KongyingMarkerDto,
+        itemById: Map<Long, KongyingItem>,
+        areaById: Map<Long, KongyingArea>
+    ): LocalMarkerRecord? {
+        val firstLink = dto.itemList.firstOrNull() ?: return null
+        val item = itemById[firstLink.itemId]
+        val areaId = item?.areaId ?: 0L
+        val areaCode = areaById[areaId]?.code ?: ""
+        val space = areaSpaceOverrides[areaCode] ?: "twt702"
+        val coords = dto.position.split(",")
+        if (coords.size != 2) return null
+        val x = coords[0].trim().toDoubleOrNull() ?: return null
+        val y = coords[1].trim().toDoubleOrNull() ?: return null
+        val ug = dto.extra?.underground
+        return LocalMarkerRecord(
+            id = dto.id,
+            title = dto.markerTitle,
+            x = x,
+            y = y,
+            itemId = firstLink.itemId,
+            iconId = firstLink.iconId,
+            areaId = areaId,
+            space = space,
+            isUnderground = ug?.isUnderground == true,
+            levels = ug?.regionLevels.orEmpty()
+        )
     }
 
     private fun fetchGuestToken(): String {

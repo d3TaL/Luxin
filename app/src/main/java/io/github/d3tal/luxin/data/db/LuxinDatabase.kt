@@ -1,0 +1,41 @@
+package io.github.d3tal.luxin.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Database(
+    entities = [
+        ProgressEntity::class,
+        HiddenMarkerEntity::class,
+        FilterPresetEntity::class,
+        FilterPresetItemEntity::class,
+        LocalizedNameEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class LuxinDatabase : RoomDatabase() {
+    abstract fun progressDao(): ProgressDao
+    abstract fun hiddenMarkerDao(): HiddenMarkerDao
+    abstract fun filterPresetDao(): FilterPresetDao
+    abstract fun localizedNameDao(): LocalizedNameDao
+
+    companion object {
+        private const val DB_NAME = "luxin_user_data.db"
+
+        @Volatile
+        private var instance: LuxinDatabase? = null
+
+        fun getInstance(context: Context): LuxinDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    LuxinDatabase::class.java,
+                    DB_NAME
+                ).build().also { instance = it }
+            }
+        }
+    }
+}

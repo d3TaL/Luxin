@@ -14,7 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.d3tal.luxin.MainActivity
 import io.github.d3tal.luxin.capture.CaptureService
+import io.github.d3tal.luxin.data.KongyingCatalogStore
 import io.github.d3tal.luxin.data.KongyingMarkerStore
+import io.github.d3tal.luxin.data.OverlayDataRepository
+import io.github.d3tal.luxin.data.OverlayDataSnapshot
 import io.github.d3tal.luxin.tracker.BigMapMarkerFilter
 import io.github.d3tal.luxin.tracker.BigMapTestInfo
 import io.github.d3tal.luxin.tracker.BigMapTrackerModeStore
@@ -152,7 +155,13 @@ class OverlayService : Service() {
         wm.updateMinimapCalibration(updatedCal)
         val prefs = OverlayPrefsStore.ensureLoaded(this)
         wm.syncEdgeHandlePosition(prefs.handleSide, prefs.handleYFraction)
-        renderAll(LiveTrackingStatus.state.value, prefs, activePanelFlow.value, devHudFlow.value)
+        renderAll(
+            LiveTrackingStatus.state.value,
+            prefs,
+            activePanelFlow.value,
+            devHudFlow.value,
+            OverlayDataRepository.snapshot.value
+        )
     }
 
     private fun showOverlay() {
@@ -162,6 +171,12 @@ class OverlayService : Service() {
             return
         }
         if (windows?.isAttached == true) return
+
+        OverlayDataRepository.ensureStarted(this)
+        scope.launch {
+            KongyingCatalogStore.restoreFromDiskCacheIfNeeded(this@OverlayService)
+            OverlayDataRepository.seedStarterPresetsIfEmpty(this@OverlayService, KongyingCatalogStore.items.value)
+        }
 
         val wm = OverlayWindowManager(this)
         val (w, h) = wm.displayBounds()
@@ -214,17 +229,20 @@ class OverlayService : Service() {
                 }
             }
             launch {
-                combine(
+                val baseFlow = combine(
                     LiveTrackingStatus.state,
                     OverlayPrefsStore.state,
                     activePanelFlow,
                     devHudFlow,
                     KongyingMarkerStore.allMarkers
                 ) { live, prefs, panel, dev, _ ->
-                    RenderInputs(live, prefs, panel, dev)
+                    RenderInputs(live, prefs, panel, dev, OverlayDataSnapshot())
+                }
+                combine(baseFlow, OverlayDataRepository.snapshot) { inputs, data ->
+                    inputs.copy(data = data)
                 }.collect { inputs ->
                     syncPanelAttachment(inputs.panel)
-                    renderAll(inputs.live, inputs.prefs, inputs.panel, inputs.dev)
+                    renderAll(inputs.live, inputs.prefs, inputs.panel, inputs.dev, inputs.data)
                 }
             }
         }
@@ -234,7 +252,8 @@ class OverlayService : Service() {
         val live: LiveTrackingState,
         val prefs: OverlayPreferences,
         val panel: ActiveOverlayPanel,
-        val dev: DevHudSnapshot
+        val dev: DevHudSnapshot,
+        val data: OverlayDataSnapshot
     )
 
     private fun syncPanelAttachment(panel: ActiveOverlayPanel) {
@@ -245,6 +264,7 @@ class OverlayService : Service() {
             wm.attachPanel {
                 val uiState by uiStateFlow.collectAsStateWithLifecycle()
                 val liveState by LiveTrackingStatus.state.collectAsStateWithLifecycle()
+                val dataSnapshot by OverlayDataRepository.snapshot.collectAsStateWithLifecycle()
                 val captureRunning by CaptureService.isRunning.collectAsStateWithLifecycle()
                 val calibration by calibrationFlow.collectAsStateWithLifecycle()
                 val stepIdx by stepIndexFlow.collectAsStateWithLifecycle()
@@ -252,6 +272,7 @@ class OverlayService : Service() {
                 OverlayPanelHost(
                     uiState = uiState,
                     liveState = liveState,
+                    dataSnapshot = dataSnapshot,
                     captureRunning = captureRunning,
                     calibration = calibration,
                     shortSidePx = shortSide,
@@ -275,6 +296,15 @@ class OverlayService : Service() {
         },
         onToggleBigMapLayer = {
             OverlayPrefsStore.update(this) { it.copy(showBigMapMarkers = !it.showBigMapMarkers) }
+        },
+        onToggleShowCollected = {
+            OverlayPrefsStore.update(this) { it.copy(showCollectedDimmed = !it.showCollectedDimmed) }
+        },
+        onTogglePreset = { presetId ->
+            scope.launch { OverlayDataRepository.togglePresetEnabled(this@OverlayService, presetId) }
+        },
+        onDisableAllPresets = {
+            scope.launch { OverlayDataRepository.disableAllPresets(this@OverlayService) }
         },
         onToggleDeveloperMode = { enabled ->
             OverlayPrefsStore.update(this) { it.copy(developerMode = enabled) }
@@ -320,7 +350,13 @@ class OverlayService : Service() {
         },
         onResetTestPin = {
             windows?.bigMapOverlay?.resetTestPin()
-            renderAll(LiveTrackingStatus.state.value, OverlayPrefsStore.state.value, activePanelFlow.value, devHudFlow.value)
+            renderAll(
+                LiveTrackingStatus.state.value,
+                OverlayPrefsStore.state.value,
+                activePanelFlow.value,
+                devHudFlow.value,
+                OverlayDataRepository.snapshot.value
+            )
         },
         onToggleLeakTestRing = {
             devHudFlow.value = devHudFlow.value.copy(showLeakTestRing = !devHudFlow.value.showLeakTestRing)
@@ -334,17 +370,23 @@ class OverlayService : Service() {
         live: LiveTrackingState,
         prefs: OverlayPreferences,
         panel: ActiveOverlayPanel,
-        dev: DevHudSnapshot
+        dev: DevHudSnapshot,
+        data: OverlayDataSnapshot
     ) {
         val wm = windows ?: return
         val baseState = OverlayStateMachine.reduce(live, prefs, panel)
+        val allowedItems = data.activeAllowedItemIds
 
         // 1. Minimap overlay (markers + calibration/leak guides)
         val minimapMarkers = if (baseState.shouldShowMinimapMarkers) {
             MinimapMarkerFilter.filterAndProject(
                 state = live,
                 calibration = calibrationFlow.value,
-                displayShortSide = shortSide
+                displayShortSide = shortSide,
+                allowedItemIds = allowedItems,
+                collectedMarkerIds = data.collectedMarkerIds,
+                hiddenMarkerIds = data.hiddenMarkerIds,
+                showCollectedDimmed = prefs.showCollectedDimmed
             )
         } else {
             emptyList()
@@ -371,9 +413,28 @@ class OverlayService : Service() {
             bmOverlay.setDrawMotion(g, live.bigMapGeometryMode, dev.predictionEnabled)
             val layer = live.markerLayer
             val markers = if (baseState.shouldShowBigMapMarkers && g != null && layer != null) {
-                live.visibleBigMapMarkers ?: BigMapMarkerFilter.filterMarkersForBigMap(
-                    g.space, layer, live.frameWidth, live.frameHeight, g
-                )
+                val precomputed = live.visibleBigMapMarkers
+                if (precomputed != null) {
+                    BigMapMarkerFilter.applyUserFilter(
+                        markers = precomputed,
+                        allowedItemIds = allowedItems,
+                        collectedMarkerIds = data.collectedMarkerIds,
+                        hiddenMarkerIds = data.hiddenMarkerIds,
+                        showCollectedDimmed = prefs.showCollectedDimmed
+                    )
+                } else {
+                    BigMapMarkerFilter.filterMarkersForBigMap(
+                        space = g.space,
+                        layerDecision = layer,
+                        frameWidth = live.frameWidth,
+                        frameHeight = live.frameHeight,
+                        geometry = g,
+                        allowedItemIds = allowedItems,
+                        collectedMarkerIds = data.collectedMarkerIds,
+                        hiddenMarkerIds = data.hiddenMarkerIds,
+                        showCollectedDimmed = prefs.showCollectedDimmed
+                    )
+                }
             } else {
                 emptyList()
             }
@@ -401,7 +462,8 @@ class OverlayService : Service() {
 
         uiStateFlow.value = baseState.copy(
             minimapMarkerCount = minimapMarkers.size,
-            bigMapMarkerCount = bigMapCount
+            bigMapMarkerCount = bigMapCount,
+            activePresetCount = data.activePresets.size
         )
     }
 
@@ -422,7 +484,13 @@ class OverlayService : Service() {
         calibrationFlow.value = next
         MinimapCalibrationStore.save(this, next, shortSide)
         wm.updateMinimapCalibration(next)
-        renderAll(LiveTrackingStatus.state.value, OverlayPrefsStore.state.value, activePanelFlow.value, devHudFlow.value)
+        renderAll(
+            LiveTrackingStatus.state.value,
+            OverlayPrefsStore.state.value,
+            activePanelFlow.value,
+            devHudFlow.value,
+            OverlayDataRepository.snapshot.value
+        )
     }
 
     private fun resetCalibration() {
@@ -430,7 +498,13 @@ class OverlayService : Service() {
         val next = MinimapCalibrationStore.reset(this, shortSide)
         calibrationFlow.value = next
         wm.updateMinimapCalibration(next)
-        renderAll(LiveTrackingStatus.state.value, OverlayPrefsStore.state.value, activePanelFlow.value, devHudFlow.value)
+        renderAll(
+            LiveTrackingStatus.state.value,
+            OverlayPrefsStore.state.value,
+            activePanelFlow.value,
+            devHudFlow.value,
+            OverlayDataRepository.snapshot.value
+        )
     }
 
     private fun applyTemporaryCaptureVisibility(visible: Boolean) {

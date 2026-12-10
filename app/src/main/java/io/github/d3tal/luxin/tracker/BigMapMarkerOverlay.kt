@@ -101,6 +101,19 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
         alpha = 120
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.2f) })
     }
+    private val collectedBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        alpha = 95
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.15f) })
+    }
+    private val collectedBadgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(103, 214, 139)
+        style = Paint.Style.FILL
+    }
+    private val collectedBadgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(28, 27, 34)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
 
     // Диагностический слой «тест-метка и сетка». Окно оверлея полупрозрачно (alpha), поэтому цвета яркие.
     private val probe = BigMapTestProbe()
@@ -231,12 +244,19 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
                         if (bitmap != null && !bitmap.isRecycled) {
                             val bottom = dy.toFloat() + tipBottomOffset
                             iconRect.set(dx.toFloat() - halfPin, bottom - pinSize, dx.toFloat() + halfPin, bottom)
-                            canvas.drawBitmap(
-                                bitmap,
-                                null,
-                                iconRect,
-                                if (passSelected) selectedBitmapPaint else otherBitmapPaint
-                            )
+                            val paint = when {
+                                markerWithLayer.isCollected -> collectedBitmapPaint
+                                passSelected -> selectedBitmapPaint
+                                else -> otherBitmapPaint
+                            }
+                            canvas.drawBitmap(bitmap, null, iconRect, paint)
+                            if (markerWithLayer.isCollected) {
+                                val br = dp(3.5f)
+                                val bx = dx.toFloat() + halfPin * 0.55f
+                                val by = bottom - pinSize * 0.25f
+                                canvas.drawCircle(bx, by, br, collectedBadgeFill)
+                                canvas.drawCircle(bx, by, br, collectedBadgeStroke)
+                            }
                         } else if (passSelected) {
                             canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
                             canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)

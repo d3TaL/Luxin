@@ -60,6 +60,15 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
     private val dimmedColorFilter = ColorMatrixColorFilter(
         ColorMatrix().apply { setSaturation(0.35f) }
     )
+    private val collectedBadgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(103, 214, 139) // #67D68B
+        style = Paint.Style.FILL
+    }
+    private val collectedBadgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(28, 27, 34)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
 
     // Calibration guide (Genshin gold)
     private val calFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -183,12 +192,21 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
                 val bottom = my + tipBottomOffset
                 iconRect.set(mx - halfPin, bottom - pinSize, mx + halfPin, bottom)
                 bitmapPaint.alpha = (255f * a).roundToInt()
-                bitmapPaint.colorFilter = if (item.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+                bitmapPaint.colorFilter = if (item.isCollected || item.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
                     dimmedColorFilter
                 } else {
                     null
                 }
                 canvas.drawBitmap(bitmap, null, iconRect, bitmapPaint)
+                if (item.isCollected) {
+                    val br = dp(3f)
+                    val bx = mx + halfPin * 0.55f
+                    val by = bottom - pinSize * 0.25f
+                    collectedBadgeFill.alpha = (220f * a.coerceAtLeast(0.5f)).roundToInt()
+                    collectedBadgeStroke.alpha = (220f * a.coerceAtLeast(0.5f)).roundToInt()
+                    canvas.drawCircle(bx, by, br, collectedBadgeFill)
+                    canvas.drawCircle(bx, by, br, collectedBadgeStroke)
+                }
             } else {
                 shadowPaint.alpha = (115f * a).roundToInt()
                 canvas.drawCircle(mx, my + shadowOffset, badgeRadius + dp(0.8f), shadowPaint)

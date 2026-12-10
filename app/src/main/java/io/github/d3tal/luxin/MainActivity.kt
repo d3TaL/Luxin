@@ -73,7 +73,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.d3tal.luxin.capture.CaptureResult
 import io.github.d3tal.luxin.capture.CaptureService
+import io.github.d3tal.luxin.data.KongyingCatalogStore
 import io.github.d3tal.luxin.data.KongyingSyncManager
+import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpCard
 import io.github.d3tal.luxin.diagnostics.DiagnosticLogExportCard
 import io.github.d3tal.luxin.diagnostics.PackV2BenchmarkCard
@@ -84,6 +86,7 @@ import io.github.d3tal.luxin.tracker.NativeSplitTracker
 import io.github.d3tal.luxin.tracker.ReferencePackStore
 import io.github.d3tal.luxin.tracker.LiveTrackingStatus
 import io.github.d3tal.luxin.tracker.formatTrackingHud
+import io.github.d3tal.luxin.ui.presets.PresetEditorCard
 import io.github.d3tal.luxin.ui.theme.LuxinTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -212,6 +215,13 @@ fun CaptureSpikeScreen() {
 
     LaunchedEffect(Unit) {
         OverlayPrefsStore.load(context)
+        OverlayDataRepository.ensureStarted(context)
+        scope.launch {
+            val restored = KongyingCatalogStore.restoreFromDiskCacheIfNeeded(context)
+            if (restored) {
+                OverlayDataRepository.seedStarterPresetsIfEmpty(context, KongyingCatalogStore.items.value)
+            }
+        }
         val installed = try {
             withContext(Dispatchers.IO) { ReferencePackStore.loadInstalled(context.applicationContext) }
         } catch (e: CancellationException) {
@@ -336,6 +346,8 @@ fun CaptureSpikeScreen() {
                 }
             }
         }
+
+        PresetEditorCard()
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

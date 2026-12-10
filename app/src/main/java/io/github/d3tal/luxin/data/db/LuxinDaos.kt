@@ -1,0 +1,138 @@
+package io.github.d3tal.luxin.data.db
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+data class PresetWithItems(
+    @Embedded val preset: FilterPresetEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "presetId"
+    )
+    val items: List<FilterPresetItemEntity>
+)
+
+@Dao
+interface ProgressDao {
+    @Query("SELECT markerId FROM progress WHERE source = :source")
+    fun observeMarkerIds(source: String = MarkerSources.KONGYING): Flow<List<Long>>
+
+    @Query("SELECT * FROM progress WHERE source = :source ORDER BY markerId ASC")
+    suspend fun getAll(source: String = MarkerSources.KONGYING): List<ProgressEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<ProgressEntity>)
+
+    @Query("DELETE FROM progress WHERE source = :source AND markerId = :markerId")
+    suspend fun delete(source: String, markerId: Long)
+
+    @Query("DELETE FROM progress WHERE source = :source")
+    suspend fun clearSource(source: String = MarkerSources.KONGYING)
+
+    @Transaction
+    suspend fun replaceAll(source: String, items: List<ProgressEntity>) {
+        clearSource(source)
+        if (items.isNotEmpty()) upsertAll(items)
+    }
+}
+
+@Dao
+interface HiddenMarkerDao {
+    @Query("SELECT markerId FROM hidden_markers WHERE source = :source")
+    fun observeMarkerIds(source: String = MarkerSources.KONGYING): Flow<List<Long>>
+
+    @Query("SELECT * FROM hidden_markers WHERE source = :source ORDER BY markerId ASC")
+    suspend fun getAll(source: String = MarkerSources.KONGYING): List<HiddenMarkerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<HiddenMarkerEntity>)
+
+    @Query("DELETE FROM hidden_markers WHERE source = :source AND markerId = :markerId")
+    suspend fun delete(source: String, markerId: Long)
+
+    @Query("DELETE FROM hidden_markers WHERE source = :source")
+    suspend fun clearSource(source: String = MarkerSources.KONGYING)
+
+    @Transaction
+    suspend fun replaceAll(source: String, items: List<HiddenMarkerEntity>) {
+        clearSource(source)
+        if (items.isNotEmpty()) upsertAll(items)
+    }
+}
+
+@Dao
+interface FilterPresetDao {
+    @Transaction
+    @Query("SELECT * FROM filter_presets ORDER BY sortOrder ASC, id ASC")
+    fun observeAllWithItems(): Flow<List<PresetWithItems>>
+
+    @Transaction
+    @Query("SELECT * FROM filter_presets ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllWithItems(): List<PresetWithItems>
+
+    @Query("SELECT COUNT(*) FROM filter_presets")
+    suspend fun countPresets(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPreset(preset: FilterPresetEntity): Long
+
+    @Update
+    suspend fun updatePreset(preset: FilterPresetEntity)
+
+    @Query("UPDATE filter_presets SET enabled = :enabled WHERE id = :presetId")
+    suspend fun setPresetEnabled(presetId: Long, enabled: Boolean)
+
+    @Query("UPDATE filter_presets SET enabled = 0")
+    suspend fun disableAllPresets()
+
+    @Query("DELETE FROM filter_presets WHERE id = :presetId")
+    suspend fun deletePreset(presetId: Long)
+
+    @Query("DELETE FROM filter_presets")
+    suspend fun clearAllPresets()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPresetItems(items: List<FilterPresetItemEntity>)
+
+    @Query("DELETE FROM filter_preset_items WHERE presetId = :presetId")
+    suspend fun deletePresetItems(presetId: Long)
+
+    @Transaction
+    suspend fun replacePresetItems(presetId: Long, itemIds: Collection<Long>) {
+        deletePresetItems(presetId)
+        if (itemIds.isNotEmpty()) {
+            insertPresetItems(itemIds.distinct().map { FilterPresetItemEntity(presetId, it) })
+        }
+    }
+}
+
+@Dao
+interface LocalizedNameDao {
+    @Query("SELECT * FROM localized_names")
+    fun observeAll(): Flow<List<LocalizedNameEntity>>
+
+    @Query("SELECT * FROM localized_names")
+    suspend fun getAll(): List<LocalizedNameEntity>
+
+    @Query("SELECT * FROM localized_names WHERE source = :source")
+    suspend fun getBySource(source: String): List<LocalizedNameEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LocalizedNameEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<LocalizedNameEntity>)
+
+    @Query("DELETE FROM localized_names WHERE entityType = :entityType AND kongyingId = :kongyingId AND locale = :locale")
+    suspend fun delete(entityType: String, kongyingId: Long, locale: String)
+
+    @Query("DELETE FROM localized_names WHERE source = :source")
+    suspend fun clearBySource(source: String)
+}

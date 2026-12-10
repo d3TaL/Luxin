@@ -13,7 +13,8 @@ import io.github.d3tal.luxin.data.LocalMarkerRecord
  */
 data class BigMapMarkerWithLayer(
     val record: LocalMarkerRecord,
-    val isSelectedLayer: Boolean
+    val isSelectedLayer: Boolean,
+    val isCollected: Boolean = false
 )
 
 /**
@@ -45,6 +46,10 @@ object BigMapMarkerFilter {
         frameWidth: Int,
         frameHeight: Int,
         geometry: BigMapGeometry?,
+        allowedItemIds: Set<Long>? = null,
+        collectedMarkerIds: Set<Long> = emptySet(),
+        hiddenMarkerIds: Set<Long> = emptySet(),
+        showCollectedDimmed: Boolean = false
     ): List<BigMapMarkerWithLayer> {
         if (space.isNullOrBlank() || geometry == null || frameWidth <= 0 || frameHeight <= 0) {
             return emptyList()
@@ -76,6 +81,10 @@ object BigMapMarkerFilter {
         val candidates = KongyingMarkerStore.markersInRect(space, minX, minY, maxX, maxY)
         val result = ArrayList<BigMapMarkerWithLayer>(candidates.size)
         for (marker in candidates) {
+            if (marker.id in hiddenMarkerIds) continue
+            val collected = marker.id in collectedMarkerIds
+            if (collected && !showCollectedDimmed) continue
+            if (allowedItemIds != null && marker.itemId !in allowedItemIds) continue
             // Точная проверка попадания в кадр по проекции T_K_to_F.
             val (px, py) = try {
                 geometry.project(marker.x, marker.y)
@@ -98,8 +107,28 @@ object BigMapMarkerFilter {
                 }
                 else -> false
             }
-            result.add(BigMapMarkerWithLayer(marker, isSelected))
+            result.add(BigMapMarkerWithLayer(marker, isSelected, collected))
         }
         return result
+    }
+
+    /** Applies user presets, hidden markers, and collected visibility to an already-projected list. */
+    fun applyUserFilter(
+        markers: List<BigMapMarkerWithLayer>,
+        allowedItemIds: Set<Long>? = null,
+        collectedMarkerIds: Set<Long> = emptySet(),
+        hiddenMarkerIds: Set<Long> = emptySet(),
+        showCollectedDimmed: Boolean = false
+    ): List<BigMapMarkerWithLayer> {
+        if (markers.isEmpty()) return emptyList()
+        val out = ArrayList<BigMapMarkerWithLayer>(markers.size)
+        for (m in markers) {
+            if (m.record.id in hiddenMarkerIds) continue
+            val collected = m.record.id in collectedMarkerIds
+            if (collected && !showCollectedDimmed) continue
+            if (allowedItemIds != null && m.record.itemId !in allowedItemIds) continue
+            out.add(if (m.isCollected == collected) m else m.copy(isCollected = collected))
+        }
+        return out
     }
 }

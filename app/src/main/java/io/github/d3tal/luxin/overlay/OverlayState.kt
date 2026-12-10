@@ -29,6 +29,7 @@ enum class HandleSide {
 enum class ActiveOverlayPanel {
     NONE,
     MENU,
+    FILTERS,
     CALIBRATION,
     DEV_HUD
 }
@@ -44,6 +45,7 @@ data class OverlayPreferences(
     val handleYFraction: Float = DEFAULT_HANDLE_Y_FRACTION,
     val showMinimapMarkers: Boolean = true,
     val showBigMapMarkers: Boolean = true,
+    val showCollectedDimmed: Boolean = false,
     val developerMode: Boolean = false,
     val autoLaunchGenshin: Boolean = false,
     val markerCardPlacement: MarkerCardPlacement = MarkerCardPlacement.BOTTOM_CENTER
@@ -69,7 +71,8 @@ data class OverlayUiState(
     val statusHeadline: String = "Трекер выключен",
     val statusDetail: String? = null,
     val minimapMarkerCount: Int = 0,
-    val bigMapMarkerCount: Int = 0
+    val bigMapMarkerCount: Int = 0,
+    val activePresetCount: Int = 0
 ) {
     /** Markers on minimap are allowed only on a confirmed minimap fix with known floor. */
     val shouldShowMinimapMarkers: Boolean

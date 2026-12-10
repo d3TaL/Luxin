@@ -184,4 +184,37 @@ class MinimapMarkerFilterTest {
 
         assertEquals(listOf(2L, 4L), result.map { it.record.id })
     }
+
+    @Test
+    fun `hidden markers are excluded and collected markers follow showCollectedDimmed`() {
+        KongyingMarkerStore.replaceAll(
+            listOf(
+                marker(1, x = 1010.0, y = 2000.0), // normal
+                marker(2, x = 1020.0, y = 2000.0), // collected
+                marker(3, x = 1030.0, y = 2000.0)  // hidden
+            )
+        )
+
+        val defaultVisible = MinimapMarkerFilter.filterAndProject(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            collectedMarkerIds = setOf(2L),
+            hiddenMarkerIds = setOf(3L),
+            showCollectedDimmed = false
+        )
+        assertEquals(listOf(1L), defaultVisible.map { it.record.id })
+
+        val withDimmed = MinimapMarkerFilter.filterAndProject(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            collectedMarkerIds = setOf(2L),
+            hiddenMarkerIds = setOf(3L),
+            showCollectedDimmed = true
+        )
+        assertEquals(listOf(1L, 2L), withDimmed.map { it.record.id })
+        assertTrue(withDimmed[1].isCollected)
+        assertEquals(MinimapMarkerFilter.COLLECTED_DIM_ALPHA, withDimmed[1].alpha, 0.01f)
+    }
 }
