@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -55,6 +57,9 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dimmedColorFilter = ColorMatrixColorFilter(
+        ColorMatrix().apply { setSaturation(0.35f) }
+    )
 
     // Calibration guide (Genshin gold)
     private val calFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -160,6 +165,9 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
     }
 
     private fun drawMarkers(canvas: Canvas, cx: Float, cy: Float) {
+        val pinSize = dp(18f)
+        val halfPin = pinSize * 0.5f
+        val tipBottomOffset = pinSize * 0.06f
         val badgeRadius = dp(7.5f)
         val innerRadius = dp(3.5f)
         val shadowOffset = dp(1f)
@@ -170,23 +178,28 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
             val my = cy + item.offsetY
             val a = item.alpha.coerceIn(0f, 1f)
 
-            shadowPaint.alpha = (115f * a).roundToInt()
-            canvas.drawCircle(mx, my + shadowOffset, badgeRadius + dp(0.8f), shadowPaint)
-
-            backdropPaint.alpha = (232f * a).roundToInt()
-            canvas.drawCircle(mx, my, badgeRadius, backdropPaint)
-
-            val ringPaint = if (item.layerMatch == MinimapLayerMatch.EXACT) exactRingPaint else genericRingPaint
-            ringPaint.alpha = (240f * a).roundToInt()
-            canvas.drawCircle(mx, my, badgeRadius, ringPaint)
-
             val bitmap = resolver?.invoke(item.record.iconId)
             if (bitmap != null && !bitmap.isRecycled) {
-                val inset = badgeRadius * 0.72f
-                iconRect.set(mx - inset, my - inset, mx + inset, my + inset)
+                val bottom = my + tipBottomOffset
+                iconRect.set(mx - halfPin, bottom - pinSize, mx + halfPin, bottom)
                 bitmapPaint.alpha = (255f * a).roundToInt()
+                bitmapPaint.colorFilter = if (item.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+                    dimmedColorFilter
+                } else {
+                    null
+                }
                 canvas.drawBitmap(bitmap, null, iconRect, bitmapPaint)
             } else {
+                shadowPaint.alpha = (115f * a).roundToInt()
+                canvas.drawCircle(mx, my + shadowOffset, badgeRadius + dp(0.8f), shadowPaint)
+
+                backdropPaint.alpha = (232f * a).roundToInt()
+                canvas.drawCircle(mx, my, badgeRadius, backdropPaint)
+
+                val ringPaint = if (item.layerMatch == MinimapLayerMatch.EXACT) exactRingPaint else genericRingPaint
+                ringPaint.alpha = (240f * a).roundToInt()
+                canvas.drawCircle(mx, my, badgeRadius, ringPaint)
+
                 val color = itemPalette[(item.record.itemId.hashCode() and 0x7FFFFFFF) % itemPalette.size]
                 glyphPaint.color = color
                 glyphPaint.alpha = (245f * a).roundToInt()
@@ -199,5 +212,6 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
                 canvas.drawPath(diamondPath, glyphPaint)
             }
         }
+        bitmapPaint.colorFilter = null
     }
 }

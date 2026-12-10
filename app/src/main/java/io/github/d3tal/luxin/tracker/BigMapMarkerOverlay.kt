@@ -1,9 +1,13 @@
 package io.github.d3tal.luxin.tracker
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.util.Log
@@ -90,6 +94,13 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
 
     /** Фиксированный радиус маркера в пикселях экрана (не меняется при зуме карты). */
     private val markerRadiusPx = 8f
+    private var iconResolver: ((Long) -> Bitmap?)? = null
+    private val iconRect = RectF()
+    private val selectedBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val otherBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        alpha = 120
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.2f) })
+    }
 
     // Диагностический слой «тест-метка и сетка». Окно оверлея полупрозрачно (alpha), поэтому цвета яркие.
     private val probe = BigMapTestProbe()
@@ -133,6 +144,11 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
     fun setDisplayMetrics(metrics: DisplayMetrics) {
         // Reserved for future density-based scaling; current implementation uses
         // canvas.width/height in onDraw() directly.
+    }
+
+    fun setIconResolver(resolver: ((Long) -> Bitmap?)?) {
+        iconResolver = resolver
+        invalidate()
     }
 
     fun setMarkers(markers: List<BigMapMarkerWithLayer>, geometry: BigMapGeometry?, debugPoints: Boolean = false) {
@@ -197,19 +213,38 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
                 }
             }
 
-            for (markerWithLayer in markers) {
-                val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
+            val pinSize = dp(24f)
+            val halfPin = pinSize * 0.5f
+            val tipBottomOffset = pinSize * 0.06f
+            val resolver = iconResolver
 
-                if (dx.isFinite() && dy.isFinite() && dx >= 0f && dx - markerRadiusPx <= maxDrawX &&
-                    dx <= canvas.width && dy >= 0f && dy <= canvas.height
-                ) {
-                    if (markerWithLayer.isSelectedLayer) {
-                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
-                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
-                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx * 0.36f, selectedCorePaint)
-                    } else {
-                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
-                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
+            // Draw other-floor markers first so selected-floor markers always render cleanly on top.
+            for (passSelected in booleanArrayOf(false, true)) {
+                for (markerWithLayer in markers) {
+                    if (markerWithLayer.isSelectedLayer != passSelected) continue
+                    val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
+
+                    if (dx.isFinite() && dy.isFinite() && dx >= -halfPin && dx - halfPin <= maxDrawX &&
+                        dx <= canvas.width + halfPin && dy >= -pinSize && dy <= canvas.height + pinSize
+                    ) {
+                        val bitmap = resolver?.invoke(markerWithLayer.record.iconId)
+                        if (bitmap != null && !bitmap.isRecycled) {
+                            val bottom = dy.toFloat() + tipBottomOffset
+                            iconRect.set(dx.toFloat() - halfPin, bottom - pinSize, dx.toFloat() + halfPin, bottom)
+                            canvas.drawBitmap(
+                                bitmap,
+                                null,
+                                iconRect,
+                                if (passSelected) selectedBitmapPaint else otherBitmapPaint
+                            )
+                        } else if (passSelected) {
+                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
+                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
+                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx * 0.36f, selectedCorePaint)
+                        } else {
+                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
+                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
+                        }
                     }
                 }
             }

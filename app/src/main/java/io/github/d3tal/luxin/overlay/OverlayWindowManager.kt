@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.tracker.BigMapMarkerOverlay
 import io.github.d3tal.luxin.ui.theme.LuxinOverlayTheme
 import kotlinx.coroutines.flow.StateFlow
@@ -91,6 +92,7 @@ class OverlayWindowManager(private val context: Context) {
         applyCalibrationToParams(mmParams, calibration)
         val mmView = MinimapMarkerOverlay(context).apply {
             setRingRadius(calibration.r)
+            setIconResolver { iconId -> MapIconRepository.getBitmapForIconId(context, iconId) }
             visibility = View.INVISIBLE
         }
 
@@ -110,6 +112,7 @@ class OverlayWindowManager(private val context: Context) {
         }
         val bmView = BigMapMarkerOverlay(context).apply {
             setDisplayMetrics(context.resources.displayMetrics)
+            setIconResolver { iconId -> MapIconRepository.getBitmapForIconId(context, iconId) }
             visibility = View.INVISIBLE
         }
 
