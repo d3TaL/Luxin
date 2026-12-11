@@ -160,7 +160,8 @@ object KongyingSyncManager {
             areaId = areaId,
             space = space,
             isUnderground = ug?.isUnderground == true,
-            levels = ug?.regionLevels.orEmpty()
+            levels = ug?.regionLevels.orEmpty(),
+            picture = dto.picture.trim()
         )
     }
 

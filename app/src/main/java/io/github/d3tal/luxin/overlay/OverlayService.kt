@@ -19,6 +19,7 @@ import io.github.d3tal.luxin.data.KongyingMarkerStore
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.data.OverlayDataSnapshot
 import io.github.d3tal.luxin.tracker.BigMapMarkerFilter
+import io.github.d3tal.luxin.tracker.BigMapMarkerWithLayer
 import io.github.d3tal.luxin.tracker.BigMapTestInfo
 import io.github.d3tal.luxin.tracker.BigMapTrackerModeStore
 import io.github.d3tal.luxin.tracker.LiveTrackingState
@@ -53,6 +54,8 @@ class OverlayService : Service() {
     private val calibrationFlow = MutableStateFlow(RingCalibration.defaultFor(1440))
     private val stepIndexFlow = MutableStateFlow(1)
     private val devHudFlow = MutableStateFlow(DevHudSnapshot())
+    private val visibleBigMapMarkersFlow = MutableStateFlow<List<BigMapMarkerWithLayer>>(emptyList())
+    private val selectedMarkerFlow = MutableStateFlow<PickedBigMapMarker?>(null)
 
     private var shortSide = 1440
     private var temporarilyHiddenForCapture = false
@@ -265,6 +268,8 @@ class OverlayService : Service() {
                 val uiState by uiStateFlow.collectAsStateWithLifecycle()
                 val liveState by LiveTrackingStatus.state.collectAsStateWithLifecycle()
                 val dataSnapshot by OverlayDataRepository.snapshot.collectAsStateWithLifecycle()
+                val visibleBigMapMarkers by visibleBigMapMarkersFlow.collectAsStateWithLifecycle()
+                val selectedMarker by selectedMarkerFlow.collectAsStateWithLifecycle()
                 val captureRunning by CaptureService.isRunning.collectAsStateWithLifecycle()
                 val calibration by calibrationFlow.collectAsStateWithLifecycle()
                 val stepIdx by stepIndexFlow.collectAsStateWithLifecycle()
@@ -273,6 +278,8 @@ class OverlayService : Service() {
                     uiState = uiState,
                     liveState = liveState,
                     dataSnapshot = dataSnapshot,
+                    visibleBigMapMarkers = visibleBigMapMarkers,
+                    selectedMarker = selectedMarker,
                     captureRunning = captureRunning,
                     calibration = calibration,
                     shortSidePx = shortSide,
@@ -285,8 +292,14 @@ class OverlayService : Service() {
     }
 
     private val panelCallbacks = OverlayPanelCallbacks(
-        onDismiss = { activePanelFlow.value = ActiveOverlayPanel.NONE },
-        onNavigatePanel = { panel -> activePanelFlow.value = panel },
+        onDismiss = {
+            selectedMarkerFlow.value = null
+            activePanelFlow.value = ActiveOverlayPanel.NONE
+        },
+        onNavigatePanel = { panel ->
+            selectedMarkerFlow.value = null
+            activePanelFlow.value = panel
+        },
         onToggleTracker = {
             if (LiveTrackingStatus.state.value.enabled) CaptureService.stopTracking(this)
             else CaptureService.startTracking(this)
@@ -305,6 +318,19 @@ class OverlayService : Service() {
         },
         onDisableAllPresets = {
             scope.launch { OverlayDataRepository.disableAllPresets(this@OverlayService) }
+        },
+        onSelectMarker = { picked ->
+            selectedMarkerFlow.value = picked
+        },
+        onToggleMarkerCollected = { markerId, collected ->
+            scope.launch { OverlayDataRepository.setMarkerCollected(this@OverlayService, markerId, collected) }
+            if (collected && !OverlayPrefsStore.state.value.showCollectedDimmed) {
+                selectedMarkerFlow.value = null
+            }
+        },
+        onHideMarker = { markerId ->
+            selectedMarkerFlow.value = null
+            scope.launch { OverlayDataRepository.setMarkerHidden(this@OverlayService, markerId, true) }
         },
         onToggleDeveloperMode = { enabled ->
             OverlayPrefsStore.update(this) { it.copy(developerMode = enabled) }
@@ -375,6 +401,11 @@ class OverlayService : Service() {
     ) {
         val wm = windows ?: return
         val baseState = OverlayStateMachine.reduce(live, prefs, panel)
+        if (baseState.activePanel != panel) {
+            selectedMarkerFlow.value = null
+            activePanelFlow.value = baseState.activePanel
+            syncPanelAttachment(baseState.activePanel)
+        }
         val allowedItems = data.activeAllowedItemIds
 
         // 1. Minimap overlay (markers + calibration/leak guides)
@@ -436,6 +467,7 @@ class OverlayService : Service() {
                 emptyList()
             }
             bigMapCount = markers.size
+            visibleBigMapMarkersFlow.value = markers
             val points = prefs.developerMode && dev.showTrackingPoints &&
                 live.screenMode == "big_map" && g != null && g.framePoints.isNotEmpty()
             val test = prefs.developerMode && dev.showTestGrid && live.screenMode == "big_map"
@@ -521,6 +553,8 @@ class OverlayService : Service() {
         showTrackingPoints = false
         showTestGrid = false
         temporarilyHiddenForCapture = false
+        selectedMarkerFlow.value = null
+        visibleBigMapMarkersFlow.value = emptyList()
         activePanelFlow.value = ActiveOverlayPanel.NONE
         windows?.detachAll()
         windows = null

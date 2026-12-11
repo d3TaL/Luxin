@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import io.github.d3tal.luxin.capture.CaptureResult
 import io.github.d3tal.luxin.data.FilterPresetSummary
 import io.github.d3tal.luxin.data.OverlayDataSnapshot
+import io.github.d3tal.luxin.tracker.BigMapMarkerWithLayer
 import io.github.d3tal.luxin.tracker.LiveTrackingState
 import io.github.d3tal.luxin.tracker.formatTrackingHud
 import io.github.d3tal.luxin.ui.theme.LuxinOverlayColors
@@ -66,6 +68,9 @@ data class OverlayPanelCallbacks(
     val onToggleShowCollected: () -> Unit,
     val onTogglePreset: (Long) -> Unit,
     val onDisableAllPresets: () -> Unit,
+    val onSelectMarker: (PickedBigMapMarker?) -> Unit,
+    val onToggleMarkerCollected: (markerId: Long, collected: Boolean) -> Unit,
+    val onHideMarker: (markerId: Long) -> Unit,
     val onToggleDeveloperMode: (Boolean) -> Unit,
     val onOpenApp: () -> Unit,
     val onStopAll: () -> Unit,
@@ -95,6 +100,8 @@ fun OverlayPanelHost(
     uiState: OverlayUiState,
     liveState: LiveTrackingState,
     dataSnapshot: OverlayDataSnapshot,
+    visibleBigMapMarkers: List<BigMapMarkerWithLayer>,
+    selectedMarker: PickedBigMapMarker?,
     captureRunning: Boolean,
     calibration: RingCalibration,
     shortSidePx: Int,
@@ -102,6 +109,20 @@ fun OverlayPanelHost(
     devHud: DevHudSnapshot,
     callbacks: OverlayPanelCallbacks
 ) {
+    if (uiState.activePanel == ActiveOverlayPanel.SELECTION) {
+        OverlaySelectionHost(
+            placement = uiState.preferences.markerCardPlacement,
+            visibleMarkers = visibleBigMapMarkers,
+            geometry = liveState.bigMapGeometry,
+            dataSnapshot = dataSnapshot,
+            selectedMarker = selectedMarker,
+            onSelectMarker = callbacks.onSelectMarker,
+            onToggleCollected = callbacks.onToggleMarkerCollected,
+            onHideMarker = callbacks.onHideMarker,
+            onExitSelection = callbacks.onDismiss
+        )
+        return
+    }
     val panelAlignment = when {
         uiState.activePanel == ActiveOverlayPanel.CALIBRATION -> Alignment.CenterEnd
         uiState.preferences.handleSide == HandleSide.LEFT -> Alignment.CenterStart
@@ -161,7 +182,7 @@ fun OverlayPanelHost(
                 devHud = devHud,
                 callbacks = callbacks
             )
-            ActiveOverlayPanel.NONE -> Unit
+            ActiveOverlayPanel.SELECTION, ActiveOverlayPanel.NONE -> Unit
         }
     }
 }
@@ -388,6 +409,14 @@ private fun OverlayMenuPanel(
                     onClick = { callbacks.onNavigatePanel(ActiveOverlayPanel.FILTERS) }
                 )
                 MenuActionRow(
+                    icon = Icons.Default.TouchApp,
+                    label = "Режим выбора",
+                    badge = if (uiState.canEnterSelectionMode) "карта" else "нужна карта",
+                    accent = uiState.canEnterSelectionMode,
+                    enabled = uiState.canEnterSelectionMode,
+                    onClick = { callbacks.onNavigatePanel(ActiveOverlayPanel.SELECTION) }
+                )
+                MenuActionRow(
                     icon = Icons.Default.GpsFixed,
                     label = "Калибровка кольца",
                     onClick = { callbacks.onNavigatePanel(ActiveOverlayPanel.CALIBRATION) }
@@ -515,15 +544,20 @@ private fun MenuActionRow(
     label: String,
     badge: String? = null,
     accent: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val tint = if (accent) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CreamSecondary
+    val tint = when {
+        !enabled -> LuxinOverlayColors.CreamMuted.copy(alpha = 0.5f)
+        accent -> LuxinOverlayColors.GoldAccent
+        else -> LuxinOverlayColors.CreamSecondary
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

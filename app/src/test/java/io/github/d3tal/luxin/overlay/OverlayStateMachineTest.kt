@@ -154,6 +154,34 @@ class OverlayStateMachineTest {
     }
 
     @Test
+    fun `selection mode stays open on big map and auto-exits when leaving big map`() {
+        val onBigMap = LiveTrackingState(
+            enabled = true,
+            status = "paused",
+            screenMode = "big_map",
+            bigMapGeometry = sampleGeometry(),
+            bigMapGeometryMode = "tracking",
+            bigMapLayerDecision = LayerDecision(null, true, "surface", "ok", confirmed = true)
+        )
+        val openUi = OverlayStateMachine.reduce(onBigMap, OverlayPreferences(), ActiveOverlayPanel.SELECTION)
+        assertTrue(openUi.canEnterSelectionMode)
+        assertEquals(ActiveOverlayPanel.SELECTION, openUi.activePanel)
+
+        val onMinimap = LiveTrackingState(
+            enabled = true,
+            status = "tracking",
+            screenMode = "minimap",
+            position = LivePosition("twt702", 0.0, 0.0, 0.75),
+            positionMode = "track",
+            layer = "surface_0",
+            layerMode = "known"
+        )
+        val closedUi = OverlayStateMachine.reduce(onMinimap, OverlayPreferences(), ActiveOverlayPanel.SELECTION)
+        assertFalse(closedUi.canEnterSelectionMode)
+        assertEquals(ActiveOverlayPanel.NONE, closedUi.activePanel)
+    }
+
+    @Test
     fun `handle Y fraction clamps out-of-range and non-finite inputs`() {
         assertEquals(OverlayPreferences.MIN_HANDLE_Y_FRACTION, OverlayPreferences.clampHandleY(-0.5f), 1e-6f)
         assertEquals(OverlayPreferences.MAX_HANDLE_Y_FRACTION, OverlayPreferences.clampHandleY(1.5f), 1e-6f)

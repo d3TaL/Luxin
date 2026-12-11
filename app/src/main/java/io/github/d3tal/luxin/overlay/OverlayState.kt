@@ -30,6 +30,7 @@ enum class ActiveOverlayPanel {
     NONE,
     MENU,
     FILTERS,
+    SELECTION,
     CALIBRATION,
     DEV_HUD
 }
@@ -85,6 +86,10 @@ data class OverlayUiState(
         get() = screenMode == OverlayScreenMode.BIG_MAP &&
             quality == TrackingQuality.TRACKING &&
             preferences.showBigMapMarkers
+
+    /** Selection mode is available only on the big map with a confirmed position and floor. */
+    val canEnterSelectionMode: Boolean
+        get() = screenMode == OverlayScreenMode.BIG_MAP && quality == TrackingQuality.TRACKING
 }
 
 /**
@@ -149,10 +154,10 @@ object OverlayStateMachine {
     ): OverlayUiState {
         val screenMode = deriveScreenMode(live)
         val quality = deriveQuality(live)
-        val sanitizedPanel = if (activePanel == ActiveOverlayPanel.DEV_HUD && !preferences.developerMode) {
-            ActiveOverlayPanel.MENU
-        } else {
-            activePanel
+        val sanitizedPanel = when {
+            activePanel == ActiveOverlayPanel.DEV_HUD && !preferences.developerMode -> ActiveOverlayPanel.MENU
+            activePanel == ActiveOverlayPanel.SELECTION && screenMode != OverlayScreenMode.BIG_MAP -> ActiveOverlayPanel.NONE
+            else -> activePanel
         }
         val (headline, detail) = formatStatus(live, screenMode, quality)
         return OverlayUiState(

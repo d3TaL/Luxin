@@ -44,6 +44,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -81,6 +82,7 @@ import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpCard
 import io.github.d3tal.luxin.diagnostics.DiagnosticLogExportCard
 import io.github.d3tal.luxin.diagnostics.PackV2BenchmarkCard
 import io.github.d3tal.luxin.overlay.GenshinLauncher
+import io.github.d3tal.luxin.overlay.MarkerCardPlacement
 import io.github.d3tal.luxin.overlay.OverlayPrefsStore
 import io.github.d3tal.luxin.overlay.OverlayService
 import io.github.d3tal.luxin.tracker.NativeSplitTracker
@@ -448,6 +450,36 @@ fun CaptureSpikeScreen() {
                         ) {
                             Text("Скрыть")
                         }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Расположение карточки метки на большой карте",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = overlayPrefs.markerCardPlacement == MarkerCardPlacement.BOTTOM_CENTER,
+                            onClick = {
+                                OverlayPrefsStore.update(context) {
+                                    it.copy(markerCardPlacement = MarkerCardPlacement.BOTTOM_CENTER)
+                                }
+                            },
+                            label = { Text("Снизу по центру") }
+                        )
+                        FilterChip(
+                            selected = overlayPrefs.markerCardPlacement == MarkerCardPlacement.NEAR_MARKER,
+                            onClick = {
+                                OverlayPrefsStore.update(context) {
+                                    it.copy(markerCardPlacement = MarkerCardPlacement.NEAR_MARKER)
+                                }
+                            },
+                            label = { Text("Попап у метки") }
+                        )
                     }
                 }
             }

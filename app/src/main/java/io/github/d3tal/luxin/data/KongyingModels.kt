@@ -86,5 +86,6 @@ data class LocalMarkerRecord(
     val areaId: Long,
     val space: String,
     val isUnderground: Boolean,
-    val levels: List<String>
+    val levels: List<String>,
+    val picture: String = ""
 )
