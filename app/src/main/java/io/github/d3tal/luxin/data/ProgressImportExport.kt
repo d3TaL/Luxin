@@ -32,7 +32,8 @@ enum class ImportMode {
 enum class DetectedImportFormat(val label: String) {
     LUXIN_BACKUP("Бэкап Luxin"),
     KONGYING_ARCHIVE("Архив Kongying"),
-    MARKER_ID_LIST("Список ID меток")
+    MARKER_ID_LIST("Список ID меток"),
+    APPSAMPLE_COLLECTED("Карта AppSample")
 }
 
 @Serializable
@@ -88,7 +89,8 @@ data class ParsedImportPayload(
     val localizedNames: List<LocalizedNameEntity>,
     val unknownIdCount: Int,
     val skippedFieldsCount: Int,
-    val knownIdsChecked: Boolean
+    val knownIdsChecked: Boolean,
+    val externalStats: ExternalMapImportStats? = null
 )
 
 data class ImportReport(
@@ -101,10 +103,36 @@ data class ImportReport(
     val importedHiddenCount: Int = 0,
     val importedPresetsCount: Int = 0,
     val importedNamesCount: Int = 0,
-    val knownIdsChecked: Boolean = false
+    val knownIdsChecked: Boolean = false,
+    val externalStats: ExternalMapImportStats? = null
 ) {
     fun toSummaryText(): String = buildString {
         append("${format.label} (${if (mode == ImportMode.MERGE) "слияние" else "замена"}): ")
+        val ext = externalStats
+        if (ext != null) {
+            append("сопоставлено ${ext.totalMatched} из ${ext.sourceTotal}")
+            if (ext.matchedFallback > 0) {
+                append(" (точно ${ext.matchedExact}, по близости ${ext.matchedFallback})")
+            }
+            append(", добавлено $importedProgressCount")
+            if (alreadyPresentCount > 0) append(", уже было $alreadyPresentCount")
+            if (ext.totalUnmatched > 0) {
+                val reasons = buildList {
+                    if (ext.unmatchedNoTransform > 0) {
+                        val maps = if (ext.unsupportedMapIds.isNotEmpty()) {
+                            " map_id=${ext.unsupportedMapIds.joinToString("/")}"
+                        } else ""
+                        add("неподдерж. карта ${ext.unmatchedNoTransform}$maps")
+                    }
+                    if (ext.unmatchedNoNeighbor > 0) add("нет соседа ${ext.unmatchedNoNeighbor}")
+                    if (ext.unmatchedNoCategory > 0) add("нет категории ${ext.unmatchedNoCategory}")
+                    if (ext.invalidEntries > 0) add("битых ${ext.invalidEntries}")
+                }
+                append(", не сопоставлено ${ext.totalUnmatched}")
+                if (reasons.isNotEmpty()) append(" (${reasons.joinToString(", ")})")
+            }
+            return@buildString
+        }
         append("импортировано $importedProgressCount")
         if (alreadyPresentCount > 0) append(", уже было $alreadyPresentCount")
         append(", неизвестных ID $unknownIdCount")
@@ -169,19 +197,32 @@ object ProgressImportExport {
     }
 
     /**
-     * Parses either a Luxin backup JSON or a Kongying archive JSON into normalized Room entities.
+     * Parses a Luxin backup JSON, a Kongying archive JSON, or an external interactive-map
+     * progress export (e.g. AppSample) into normalized Room entities keyed by Kongying ID.
      *
      * @param rawJson input JSON string
      * @param knownMarkerIds currently known Kongying marker IDs (empty = skip unknown-ID filtering)
      * @param nowMs fallback timestamp for imported entries without explicit time
+     * @param spatialLookup optional spatial index for coordinate-based external map importers
      */
     fun parseImportJson(
         rawJson: String,
         knownMarkerIds: Set<Long> = emptySet(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        spatialLookup: SpatialMarkerLookup? = null
     ): ParsedImportPayload {
         val root = lenientJson.parseToJsonElement(rawJson.trim())
         val checkKnown = knownMarkerIds.isNotEmpty()
+
+        // Case 0: External interactive map export (e.g. AppSample collected JSON)
+        val externalImporter = ExternalMapImporters.findImporter(root)
+        if (externalImporter != null) {
+            return externalImporter.parseAndMatch(
+                root = root,
+                lookup = spatialLookup ?: KongyingStoreSpatialLookup,
+                nowMs = nowMs
+            )
+        }
 
         // Case 1: Plain JSON array of marker IDs: [1, 2, "3"]
         if (root is JsonArray) {

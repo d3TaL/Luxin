@@ -150,18 +150,42 @@ object KongyingSyncManager {
         val x = coords[0].trim().toDoubleOrNull() ?: return null
         val y = coords[1].trim().toDoubleOrNull() ?: return null
         val ug = dto.extra?.underground
+        val primaryIconId = item?.iconId?.takeIf { it > 0L } ?: firstLink.iconId
+        val extraItemIds: List<Long>
+        val extraIconIds: List<Long>
+        if (dto.itemList.size > 1) {
+            val eItems = ArrayList<Long>(dto.itemList.size - 1)
+            val eIcons = ArrayList<Long>(dto.itemList.size - 1)
+            for (i in 1 until dto.itemList.size) {
+                val link = dto.itemList[i]
+                if (link.itemId > 0L && link.itemId != firstLink.itemId && link.itemId !in eItems) {
+                    eItems.add(link.itemId)
+                }
+                val linkIconId = itemById[link.itemId]?.iconId?.takeIf { it > 0L } ?: link.iconId
+                if (linkIconId > 0L && linkIconId != primaryIconId && linkIconId !in eIcons) {
+                    eIcons.add(linkIconId)
+                }
+            }
+            extraItemIds = eItems
+            extraIconIds = eIcons
+        } else {
+            extraItemIds = emptyList()
+            extraIconIds = emptyList()
+        }
         return LocalMarkerRecord(
             id = dto.id,
             title = dto.markerTitle,
             x = x,
             y = y,
             itemId = firstLink.itemId,
-            iconId = firstLink.iconId,
+            iconId = primaryIconId,
             areaId = areaId,
             space = space,
             isUnderground = ug?.isUnderground == true,
             levels = ug?.regionLevels.orEmpty(),
-            picture = dto.picture.trim()
+            picture = dto.picture.trim(),
+            extraItemIds = extraItemIds,
+            extraIconIds = extraIconIds
         )
     }
 

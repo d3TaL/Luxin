@@ -84,6 +84,7 @@ fun PresetEditorCard() {
     var editingPreset by remember { mutableStateOf<FilterPresetSummary?>(null) }
     var creatingNewPreset by remember { mutableStateOf(false) }
     var importMode by remember { mutableStateOf(ImportMode.MERGE) }
+    var isImporting by remember { mutableStateOf(false) }
     var importReportText by remember { mutableStateOf<String?>(null) }
     var importErrorText by remember { mutableStateOf<String?>(null) }
 
@@ -112,23 +113,29 @@ fun PresetEditorCard() {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         importErrorText = null
+        importReportText = null
+        isImporting = true
         scope.launch {
-            runCatching {
-                val raw = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: error("Не удалось прочитать файл")
+            try {
+                runCatching {
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: error("Не удалось прочитать файл")
+                    }
+                    val knownIds = KongyingMarkerStore.allMarkers.value.mapTo(HashSet()) { it.id }
+                    OverlayDataRepository.importProgressJson(
+                        context = context,
+                        rawJson = raw,
+                        mode = importMode,
+                        knownMarkerIds = knownIds
+                    )
+                }.onSuccess { report ->
+                    importReportText = report.toSummaryText()
+                }.onFailure { err ->
+                    importErrorText = "Ошибка импорта: ${err.message}"
                 }
-                val knownIds = KongyingMarkerStore.allMarkers.value.mapTo(HashSet()) { it.id }
-                OverlayDataRepository.importProgressJson(
-                    context = context,
-                    rawJson = raw,
-                    mode = importMode,
-                    knownMarkerIds = knownIds
-                )
-            }.onSuccess { report ->
-                importReportText = report.toSummaryText()
-            }.onFailure { err ->
-                importErrorText = "Ошибка импорта: ${err.message}"
+            } finally {
+                isImporting = false
             }
         }
     }
@@ -223,7 +230,7 @@ fun PresetEditorCard() {
             HorizontalDivider()
 
             Text(
-                text = "Бэкап Luxin и частичный импорт Kongying (Data_KYJG)",
+                text = "Бэкап Luxin и импорт прогресса (Kongying / AppSample)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Medium
             )
@@ -256,9 +263,10 @@ fun PresetEditorCard() {
                 }
                 Button(
                     onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    enabled = !isImporting,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Импорт JSON")
+                    Text(if (isImporting) "Импорт..." else "Импорт JSON")
                 }
             }
 

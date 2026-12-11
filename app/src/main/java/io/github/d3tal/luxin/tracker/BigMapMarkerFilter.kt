@@ -103,7 +103,7 @@ object BigMapMarkerFilter {
             if (marker.id in hiddenMarkerIds) continue
             val collected = marker.id in collectedMarkerIds
             if (collected && !showCollectedDimmed) continue
-            if (allowedItemIds != null && marker.itemId !in allowedItemIds) continue
+            if (allowedItemIds != null && !marker.hasAnyItemId(allowedItemIds)) continue
 
             val (px, py) = try {
                 geometry.project(marker.x, marker.y)
@@ -183,7 +183,7 @@ object BigMapMarkerFilter {
             if (m.record.id in hiddenMarkerIds) continue
             val collected = m.record.id in collectedMarkerIds
             if (collected && !showCollectedDimmed) continue
-            if (allowedItemIds != null && m.record.itemId !in allowedItemIds) continue
+            if (allowedItemIds != null && !m.record.hasAnyItemId(allowedItemIds)) continue
             out.add(if (m.isCollected == collected) m else m.copy(isCollected = collected))
             if (out.size >= maxMarkers) break
         }

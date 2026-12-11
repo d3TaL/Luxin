@@ -277,7 +277,19 @@ object OverlayDataRepository {
         knownMarkerIds: Set<Long> = emptySet()
     ): ImportReport = withContext(Dispatchers.IO) {
         val database = requireDb(context)
-        val parsed = ProgressImportExport.parseImportJson(rawJson, knownMarkerIds)
+        if (KongyingMarkerStore.size == 0) {
+            KongyingCatalogStore.restoreFromDiskCacheIfNeeded(context)
+        }
+        val effectiveKnownIds = if (knownMarkerIds.isNotEmpty()) {
+            knownMarkerIds
+        } else {
+            KongyingMarkerStore.allMarkers.value.mapTo(HashSet()) { it.id }
+        }
+        val parsed = ProgressImportExport.parseImportJson(
+            rawJson = rawJson,
+            knownMarkerIds = effectiveKnownIds,
+            spatialLookup = KongyingStoreSpatialLookup
+        )
 
         val existingIds = database.progressDao().getAll(MarkerSources.KONGYING).mapTo(HashSet()) { it.markerId }
         val alreadyPresent = if (mode == ImportMode.MERGE) {
@@ -348,7 +360,8 @@ object OverlayDataRepository {
             importedHiddenCount = parsed.hiddenMarkers.size,
             importedPresetsCount = parsed.presets.size,
             importedNamesCount = parsed.localizedNames.size,
-            knownIdsChecked = parsed.knownIdsChecked
+            knownIdsChecked = parsed.knownIdsChecked,
+            externalStats = parsed.externalStats
         )
     }
 }

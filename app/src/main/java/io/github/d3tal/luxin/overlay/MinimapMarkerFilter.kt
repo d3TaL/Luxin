@@ -108,7 +108,7 @@ object MinimapMarkerFilter {
             if (record.id in hiddenMarkerIds) continue
             val collected = record.id in collectedMarkerIds
             if (collected && !showCollectedDimmed) continue
-            if (allowedItemIds != null && record.itemId !in allowedItemIds) continue
+            if (allowedItemIds != null && !record.hasAnyItemId(allowedItemIds)) continue
             if (!record.x.isFinite() || !record.y.isFinite()) continue
             val layerMatch = matchLayer(record, activeLayer) ?: continue
 

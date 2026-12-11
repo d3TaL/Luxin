@@ -87,5 +87,23 @@ data class LocalMarkerRecord(
     val space: String,
     val isUnderground: Boolean,
     val levels: List<String>,
-    val picture: String = ""
-)
+    val picture: String = "",
+    val extraItemIds: List<Long> = emptyList(),
+    val extraIconIds: List<Long> = emptyList()
+) {
+    fun hasAnyItemId(allowed: Set<Long>): Boolean {
+        if (itemId in allowed) return true
+        for (id in extraItemIds) {
+            if (id in allowed) return true
+        }
+        return false
+    }
+
+    fun hasAnyIconId(targetIconIds: Set<Long>): Boolean {
+        if (iconId in targetIconIds) return true
+        for (id in extraIconIds) {
+            if (id in targetIconIds) return true
+        }
+        return false
+    }
+}
