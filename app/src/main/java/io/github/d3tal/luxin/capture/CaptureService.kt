@@ -26,6 +26,7 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
 import android.view.WindowManager
+import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpState
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpStatus
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumper
@@ -33,6 +34,7 @@ import io.github.d3tal.luxin.diagnostics.DumpPhase
 import io.github.d3tal.luxin.diagnostics.DumpStopReason
 import io.github.d3tal.luxin.overlay.LuxinQuickSettingsTile
 import io.github.d3tal.luxin.overlay.MinimapCalibrationStore
+import io.github.d3tal.luxin.overlay.OverlayPrefsStore
 import io.github.d3tal.luxin.overlay.OverlayService
 import io.github.d3tal.luxin.overlay.RingCalibration
 import io.github.d3tal.luxin.tracker.LiveTrackingState
@@ -705,6 +707,7 @@ class CaptureService : Service() {
     private fun startLiveTracking() {
         if (trackingJob?.isActive == true) return
         val epoch = ++trackingEpoch
+        OverlayDataRepository.ensureStarted(this)
         refreshNotification(trackingActive = true)
         Log.d(TAG, "BigMap lifecycle=start epoch=$epoch rev=$trackingRevision")
         LiveTrackingStatus.publish(LiveTrackingState(enabled = true, status = "loading", message = "Загрузка эталонов…"))
@@ -986,15 +989,34 @@ class CaptureService : Service() {
                                         inliers = decoded.geometry?.inliers ?: 0,
                                         nativeMs = SystemClock.elapsedRealtime() - start, frameAgeMs = currentAge / 1_000_000,
                                         actualFps = bigMapFps)
+                                    val dataSnap = OverlayDataRepository.snapshot.value
+                                    val showCollected = OverlayPrefsStore.ensureLoaded(this@CaptureService).showCollectedDimmed
+                                    val filterVersion = dataSnap.filterVersionKey(showCollected)
                                     val visibleMarkers = candidateState.markerLayer?.let { layer ->
                                         decoded.geometry?.let { geom ->
-                                            BigMapMarkerFilter.filterMarkersForBigMap(
-                                                geom.space, layer, frame.width, frame.height, geom
+                                            BigMapMarkerFilter.orderForDraw(
+                                                BigMapMarkerFilter.filterMarkersForBigMap(
+                                                    space = geom.space,
+                                                    layerDecision = layer,
+                                                    frameWidth = frame.width,
+                                                    frameHeight = frame.height,
+                                                    geometry = geom,
+                                                    allowedItemIds = dataSnap.activeAllowedItemIds,
+                                                    collectedMarkerIds = dataSnap.collectedMarkerIds,
+                                                    hiddenMarkerIds = dataSnap.hiddenMarkerIds,
+                                                    showCollectedDimmed = showCollected
+                                                )
                                             )
                                         }
                                     } ?: emptyList()
-                                    publishLive(epoch, candidateState.copy(visibleBigMapMarkers = visibleMarkers),
-                                         frame = observed)
+                                    publishLive(
+                                        epoch,
+                                        candidateState.copy(
+                                            visibleBigMapMarkers = visibleMarkers,
+                                            bigMapFilterVersion = filterVersion
+                                        ),
+                                        frame = observed
+                                    )
                                      Log.d(TAG,"BigMap stage=cycle tsNs=${frame.timestampNs} mode=MOTION " +
                                          "readMs=$readMs bitmapMs=$bitmapMs gateMs=$gateMs nativeMs=$nativeElapsed " +
                                           "lkMs=${decoded.timings?.lkMs ?: -1} ransacMs=${decoded.timings?.ransacMs ?: -1} fallbackMs=${decoded.timings?.fallbackMs ?: -1} " +

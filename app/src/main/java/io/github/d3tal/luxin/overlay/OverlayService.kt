@@ -412,27 +412,24 @@ class OverlayService : Service() {
             val g = live.bigMapGeometry
             bmOverlay.setDrawMotion(g, live.bigMapGeometryMode, dev.predictionEnabled)
             val layer = live.markerLayer
+            val expectedFilterVersion = data.filterVersionKey(prefs.showCollectedDimmed)
             val markers = if (baseState.shouldShowBigMapMarkers && g != null && layer != null) {
                 val precomputed = live.visibleBigMapMarkers
-                if (precomputed != null) {
-                    BigMapMarkerFilter.applyUserFilter(
-                        markers = precomputed,
-                        allowedItemIds = allowedItems,
-                        collectedMarkerIds = data.collectedMarkerIds,
-                        hiddenMarkerIds = data.hiddenMarkerIds,
-                        showCollectedDimmed = prefs.showCollectedDimmed
-                    )
+                if (precomputed != null && live.bigMapFilterVersion == expectedFilterVersion) {
+                    precomputed
                 } else {
-                    BigMapMarkerFilter.filterMarkersForBigMap(
-                        space = g.space,
-                        layerDecision = layer,
-                        frameWidth = live.frameWidth,
-                        frameHeight = live.frameHeight,
-                        geometry = g,
-                        allowedItemIds = allowedItems,
-                        collectedMarkerIds = data.collectedMarkerIds,
-                        hiddenMarkerIds = data.hiddenMarkerIds,
-                        showCollectedDimmed = prefs.showCollectedDimmed
+                    BigMapMarkerFilter.orderForDraw(
+                        BigMapMarkerFilter.filterMarkersForBigMap(
+                            space = g.space,
+                            layerDecision = layer,
+                            frameWidth = live.frameWidth,
+                            frameHeight = live.frameHeight,
+                            geometry = g,
+                            allowedItemIds = allowedItems,
+                            collectedMarkerIds = data.collectedMarkerIds,
+                            hiddenMarkerIds = data.hiddenMarkerIds,
+                            showCollectedDimmed = prefs.showCollectedDimmed
+                        )
                     )
                 }
             } else {

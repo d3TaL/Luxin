@@ -164,4 +164,72 @@ class BigMapMarkerOverlayTest {
         assertEquals(150.0, dx, 0.001)
         assertEquals(160.0, dy, 0.001)
     }
+
+    @Test
+    fun `tight cluster of closely packed markers is never thinned below maxMarkers`() {
+        // 5 quest markers within 2 units of each other: all 5 must survive with zero thinning.
+        val cluster = (1L..5L).map { i ->
+            marker(i, "twt702", x = 500.0 + i * 0.5, y = 500.0 + i * 0.5)
+        }
+        io.github.d3tal.luxin.data.KongyingMarkerStore.replaceAll(cluster)
+
+        val result = BigMapMarkerFilter.filterMarkersForBigMap(
+            space = "twt702",
+            layerDecision = LayerDecision(null, true, "surface", "test"),
+            frameWidth = 3120,
+            frameHeight = 1440,
+            geometry = geometry()
+        )
+        assertEquals(5, result.size)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), result.map { it.record.id })
+    }
+
+    @Test
+    fun `emergency cap prioritizes selected floor and proximity to viewport center`() {
+        // Viewport is 3120x1440, matrix offset +100 -> screen center (1560, 720) maps to world (1460, 620).
+        io.github.d3tal.luxin.data.KongyingMarkerStore.replaceAll(
+            listOf(
+                marker(1, "twt702", x = 1460.0, y = 620.0, isUnderground = true, levels = listOf("UG1")), // other floor at center
+                marker(2, "twt702", x = 1470.0, y = 620.0, isUnderground = false), // selected near center
+                marker(3, "twt702", x = 100.0, y = 100.0, isUnderground = false),  // selected far corner
+                marker(4, "twt702", x = 1480.0, y = 620.0, isUnderground = false)  // selected near center
+            )
+        )
+
+        val capped = BigMapMarkerFilter.filterMarkersForBigMap(
+            space = "twt702",
+            layerDecision = LayerDecision(null, true, "surface", "test"),
+            frameWidth = 3120,
+            frameHeight = 1440,
+            geometry = geometry(),
+            maxMarkers = 2
+        )
+        // Must take the 2 selected-floor markers closest to center (2 and 4), not far (3) or other-floor (1).
+        assertEquals(listOf(2L, 4L), capped.map { it.record.id })
+    }
+
+    @Test
+    fun `orderForDraw places other-floor markers before selected-floor markers`() {
+        val mixed = listOf(
+            BigMapMarkerWithLayer(marker(1), isSelectedLayer = true),
+            BigMapMarkerWithLayer(marker(2), isSelectedLayer = false),
+            BigMapMarkerWithLayer(marker(3), isSelectedLayer = true),
+            BigMapMarkerWithLayer(marker(4), isSelectedLayer = false)
+        )
+        val ordered = BigMapMarkerFilter.orderForDraw(mixed)
+        assertEquals(listOf(2L, 4L, 1L, 3L), ordered.map { it.record.id })
+    }
+
+    @Test
+    fun `filterVersionKey distinguishes Room version and showCollectedDimmed toggle`() {
+        val snap1 = io.github.d3tal.luxin.data.OverlayDataSnapshot(version = 1L)
+        val snap2 = io.github.d3tal.luxin.data.OverlayDataSnapshot(version = 2L)
+        val keys = setOf(
+            snap1.filterVersionKey(false),
+            snap1.filterVersionKey(true),
+            snap2.filterVersionKey(false),
+            snap2.filterVersionKey(true)
+        )
+        assertEquals(4, keys.size)
+    }
 }

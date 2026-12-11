@@ -75,6 +75,7 @@ import io.github.d3tal.luxin.capture.CaptureResult
 import io.github.d3tal.luxin.capture.CaptureService
 import io.github.d3tal.luxin.data.KongyingCatalogStore
 import io.github.d3tal.luxin.data.KongyingSyncManager
+import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.diagnostics.BigMapFrameDumpCard
 import io.github.d3tal.luxin.diagnostics.DiagnosticLogExportCard
@@ -216,6 +217,7 @@ fun CaptureSpikeScreen() {
     LaunchedEffect(Unit) {
         OverlayPrefsStore.load(context)
         OverlayDataRepository.ensureStarted(context)
+        MapIconRepository.preloadCatalogAsync(context)
         scope.launch {
             val restored = KongyingCatalogStore.restoreFromDiskCacheIfNeeded(context)
             if (restored) {

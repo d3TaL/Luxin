@@ -73,6 +73,7 @@ class OverlayWindowManager(private val context: Context) {
         onToggleMenu: () -> Unit
     ) {
         if (isAttached) return
+        MapIconRepository.preloadCatalogAsync(context)
         val passiveAlpha = computePassiveAlpha()
 
         val mmParams = WindowManager.LayoutParams(
@@ -92,7 +93,10 @@ class OverlayWindowManager(private val context: Context) {
         applyCalibrationToParams(mmParams, calibration)
         val mmView = MinimapMarkerOverlay(context).apply {
             setRingRadius(calibration.r)
-            setIconResolver { iconId -> MapIconRepository.getBitmapForIconId(context, iconId) }
+            val invalidateMinimap: () -> Unit = { postInvalidate() }
+            setIconResolver { iconId ->
+                MapIconRepository.getCachedBitmapForIconId(context, iconId, invalidateMinimap)
+            }
             visibility = View.INVISIBLE
         }
 
@@ -112,7 +116,10 @@ class OverlayWindowManager(private val context: Context) {
         }
         val bmView = BigMapMarkerOverlay(context).apply {
             setDisplayMetrics(context.resources.displayMetrics)
-            setIconResolver { iconId -> MapIconRepository.getBitmapForIconId(context, iconId) }
+            val invalidateBigMap: () -> Unit = { postInvalidate() }
+            setIconResolver { iconId ->
+                MapIconRepository.getCachedBitmapForIconId(context, iconId, invalidateBigMap)
+            }
             visibility = View.INVISIBLE
         }
 

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /** Immutable UI model for a filter preset stored in Room. */
 data class FilterPresetSummary(
@@ -31,10 +32,15 @@ data class OverlayDataSnapshot(
     val collectedMarkerIds: Set<Long> = emptySet(),
     val hiddenMarkerIds: Set<Long> = emptySet(),
     val presets: List<FilterPresetSummary> = emptyList(),
-    val manualLocalizedNames: Map<Pair<String, Long>, String> = emptyMap()
+    val manualLocalizedNames: Map<Pair<String, Long>, String> = emptyMap(),
+    val version: Long = 1L
 ) {
     val activePresets: List<FilterPresetSummary>
         get() = presets.filter { it.enabled }
+
+    /** Monotonic key combining Room data version with the "show collected dimmed" toggle. */
+    fun filterVersionKey(showCollectedDimmed: Boolean): Long =
+        (version shl 1) or if (showCollectedDimmed) 1L else 0L
 
     /**
      * Union of Kongying itemIds across all enabled presets, or null when no preset is enabled
@@ -60,6 +66,7 @@ object OverlayDataRepository {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val initLock = Any()
+    private val versionCounter = AtomicLong(1L)
 
     @Volatile
     private var started = false
@@ -80,12 +87,18 @@ object OverlayDataRepository {
 
             scope.launch {
                 database.progressDao().observeMarkerIds(MarkerSources.KONGYING).collect { ids ->
-                    _snapshot.value = _snapshot.value.copy(collectedMarkerIds = ids.toHashSet())
+                    _snapshot.value = _snapshot.value.copy(
+                        collectedMarkerIds = ids.toHashSet(),
+                        version = versionCounter.incrementAndGet()
+                    )
                 }
             }
             scope.launch {
                 database.hiddenMarkerDao().observeMarkerIds(MarkerSources.KONGYING).collect { ids ->
-                    _snapshot.value = _snapshot.value.copy(hiddenMarkerIds = ids.toHashSet())
+                    _snapshot.value = _snapshot.value.copy(
+                        hiddenMarkerIds = ids.toHashSet(),
+                        version = versionCounter.incrementAndGet()
+                    )
                 }
             }
             scope.launch {
@@ -99,7 +112,10 @@ object OverlayDataRepository {
                             itemIds = row.items.mapTo(HashSet(row.items.size)) { it.kongyingItemId }
                         )
                     }
-                    _snapshot.value = _snapshot.value.copy(presets = mapped)
+                    _snapshot.value = _snapshot.value.copy(
+                        presets = mapped,
+                        version = versionCounter.incrementAndGet()
+                    )
                 }
             }
             scope.launch {

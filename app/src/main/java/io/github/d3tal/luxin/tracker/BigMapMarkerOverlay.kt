@@ -231,40 +231,38 @@ class BigMapMarkerOverlay(context: Context) : View(context) {
             val tipBottomOffset = pinSize * 0.06f
             val resolver = iconResolver
 
-            // Draw other-floor markers first so selected-floor markers always render cleanly on top.
-            for (passSelected in booleanArrayOf(false, true)) {
-                for (markerWithLayer in markers) {
-                    if (markerWithLayer.isSelectedLayer != passSelected) continue
-                    val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
+            // Input list is pre-ordered on the worker (other-floor first, selected-floor last)
+            // so onDraw performs a single linear pass with zero Main-thread sorting or disk I/O.
+            for (markerWithLayer in markers) {
+                val (dx, dy) = geom.toDisplay(markerWithLayer.record.x, markerWithLayer.record.y, canvas.width, canvas.height)
 
-                    if (dx.isFinite() && dy.isFinite() && dx >= -halfPin && dx - halfPin <= maxDrawX &&
-                        dx <= canvas.width + halfPin && dy >= -pinSize && dy <= canvas.height + pinSize
-                    ) {
-                        val bitmap = resolver?.invoke(markerWithLayer.record.iconId)
-                        if (bitmap != null && !bitmap.isRecycled) {
-                            val bottom = dy.toFloat() + tipBottomOffset
-                            iconRect.set(dx.toFloat() - halfPin, bottom - pinSize, dx.toFloat() + halfPin, bottom)
-                            val paint = when {
-                                markerWithLayer.isCollected -> collectedBitmapPaint
-                                passSelected -> selectedBitmapPaint
-                                else -> otherBitmapPaint
-                            }
-                            canvas.drawBitmap(bitmap, null, iconRect, paint)
-                            if (markerWithLayer.isCollected) {
-                                val br = dp(3.5f)
-                                val bx = dx.toFloat() + halfPin * 0.55f
-                                val by = bottom - pinSize * 0.25f
-                                canvas.drawCircle(bx, by, br, collectedBadgeFill)
-                                canvas.drawCircle(bx, by, br, collectedBadgeStroke)
-                            }
-                        } else if (passSelected) {
-                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
-                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
-                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx * 0.36f, selectedCorePaint)
-                        } else {
-                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
-                            canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
+                if (dx.isFinite() && dy.isFinite() && dx >= -halfPin && dx - halfPin <= maxDrawX &&
+                    dx <= canvas.width + halfPin && dy >= -pinSize && dy <= canvas.height + pinSize
+                ) {
+                    val bitmap = resolver?.invoke(markerWithLayer.record.iconId)
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        val bottom = dy.toFloat() + tipBottomOffset
+                        iconRect.set(dx.toFloat() - halfPin, bottom - pinSize, dx.toFloat() + halfPin, bottom)
+                        val paint = when {
+                            markerWithLayer.isCollected -> collectedBitmapPaint
+                            markerWithLayer.isSelectedLayer -> selectedBitmapPaint
+                            else -> otherBitmapPaint
                         }
+                        canvas.drawBitmap(bitmap, null, iconRect, paint)
+                        if (markerWithLayer.isCollected) {
+                            val br = dp(3.5f)
+                            val bx = dx.toFloat() + halfPin * 0.55f
+                            val by = bottom - pinSize * 0.25f
+                            canvas.drawCircle(bx, by, br, collectedBadgeFill)
+                            canvas.drawCircle(bx, by, br, collectedBadgeStroke)
+                        }
+                    } else if (markerWithLayer.isSelectedLayer) {
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedPaint)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, selectedOutline)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx * 0.36f, selectedCorePaint)
+                    } else {
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherPaint)
+                        canvas.drawCircle(dx.toFloat(), dy.toFloat(), markerRadiusPx, otherOutline)
                     }
                 }
             }

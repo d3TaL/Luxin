@@ -42,7 +42,8 @@ data class LiveTrackingState(
     val bigMapGeometry: BigMapGeometry? = null,
     val bigMapGeometryMode: String = "unknown",
     val bigMapLayerDecision: LayerDecision? = null,
-    val visibleBigMapMarkers: List<BigMapMarkerWithLayer>? = null
+    val visibleBigMapMarkers: List<BigMapMarkerWithLayer>? = null,
+    val bigMapFilterVersion: Long = 0L
 ) {
     internal val markerLayer: LayerDecision?
         get() = bigMapLayerDecision?.takeIf { it.confirmed && screenMode == "big_map" &&
