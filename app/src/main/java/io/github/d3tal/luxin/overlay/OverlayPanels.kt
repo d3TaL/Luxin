@@ -131,7 +131,7 @@ fun OverlayPanelHost(
     val scrimColor = if (uiState.activePanel == ActiveOverlayPanel.CALIBRATION) {
         Color.Transparent
     } else {
-        Color(0x52000000)
+        Color(0x2E000000)
     }
 
     Box(

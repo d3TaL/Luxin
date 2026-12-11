@@ -224,6 +224,7 @@ object AppsampleProgressImporter : ExternalMapProgressImporter {
     private val kongyingTeyvatForward = Affine2D(1.335301544, 1527.748294, 1.335165651, -3931.249166)
     private val moon2Direct = Affine2D(11654.170019, 4809.5243, -11645.259619, -1573.0996)
     private val kzsd2Direct = Affine2D(6082.972135, -667.008759, -6055.066455, -3087.293036)
+    private val yxgDirect = Affine2D(11579.5013, 4587.2696, -11579.5013, 1903.6967)
 
     // Kongying iconId sets
     private val chestIconIds = setOf(6L, 8L, 15L, 14L, 220L, 456L)
@@ -366,6 +367,10 @@ object AppsampleProgressImporter : ExternalMapProgressImporter {
             37 -> {
                 val (kx, ky) = kzsd2Direct.forward(lng, lat)
                 KongyingPoint("kzsd2", kx, ky)
+            }
+            7 -> {
+                val (kx, ky) = yxgDirect.forward(lng, lat)
+                KongyingPoint("yxg", kx, ky)
             }
             else -> null
         }

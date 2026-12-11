@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +87,7 @@ fun OverlaySelectionHost(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val maxTapRadiusPx = with(density) { 36.dp.toPx() }
+    val maxTapRadiusPx = with(density) { 44.dp.toPx() }
     val pinHeightPx = with(density) { 24.dp.toPx() }
     val marginPx = with(density) { 16.dp.toPx() }
     val pinOffsetPx = with(density) { 28.dp.toPx() }
@@ -94,6 +95,14 @@ fun OverlaySelectionHost(
     val rightSafeInsetPx = with(density) { 112.dp.toPx() }
     val defaultCardWidthPx = with(density) { 300.dp.toPx() }
     val defaultCardHeightPx = with(density) { 184.dp.toPx() }
+    var missedTapHint by remember { mutableStateOf(false) }
+
+    // Keep live references via rememberUpdatedState so pointerInput(Unit) is NEVER cancelled
+    // mid-tap when BigMapGeometry updates 10-30 times per second.
+    val latestMarkers by rememberUpdatedState(visibleMarkers)
+    val latestGeometry by rememberUpdatedState(geometry)
+    val latestContainerSize by rememberUpdatedState(containerSize)
+    val latestOnSelectMarker by rememberUpdatedState(onSelectMarker)
 
     // Keep the selected marker's live screen coordinates synced if geometry updates slightly,
     // and clear if the marker disappeared from the active floor/filter.
@@ -118,19 +127,21 @@ fun OverlaySelectionHost(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(visibleMarkers, geometry, containerSize) {
+            .pointerInput(Unit) {
                 detectTapGestures { offset ->
+                    val size = latestContainerSize
                     val picked = BigMapMarkerPicker.pickNearest(
                         tapX = offset.x,
                         tapY = offset.y,
-                        markers = visibleMarkers,
-                        geometry = geometry,
-                        displayWidth = containerSize.width,
-                        displayHeight = containerSize.height,
+                        markers = latestMarkers,
+                        geometry = latestGeometry,
+                        displayWidth = size.width,
+                        displayHeight = size.height,
                         maxRadiusPx = maxTapRadiusPx,
                         pinHeightPx = pinHeightPx
                     )
-                    onSelectMarker(picked)
+                    missedTapHint = picked == null
+                    latestOnSelectMarker(picked)
                 }
             }
     ) {
@@ -174,7 +185,11 @@ fun OverlaySelectionHost(
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = if (activeSelection == null) "Режим выбора · нажмите на метку" else "Метка выбрана",
+                text = when {
+                    activeSelection != null -> "Метка выбрана"
+                    missedTapHint -> "Нет метки рядом · нажмите на иконку"
+                    else -> "Режим выбора · нажмите на метку"
+                },
                 style = LuxinOverlayTypography.Body.copy(color = LuxinOverlayColors.CreamText),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

@@ -63,6 +63,21 @@ object KongyingSyncManager {
         "A:APPLE:2_8" to "qd28"
     )
 
+    // Bundled areaId fallback so offline cache restores without areas.json still resolve non-Teyvat spaces.
+    private val areaIdSpaceFallback = mapOf(
+        55L to "kzsd2",
+        4L to "cyjy",
+        15L to "yxg",
+        16L to "yxg",
+        32L to "jrzh",
+        48L to "ygss",
+        56L to "moon2",
+        26L to "lxsj",
+        43L to "xmlk",
+        8L to "qd1",
+        10L to "qd28"
+    )
+
     suspend fun syncMetadataAndSampleChunk(context: Context): SyncSummary = withContext(Dispatchers.IO) {
         try {
             _syncState.value = _syncState.value.copy(status = "Получение гостевого OAuth токена...", error = null)
@@ -144,7 +159,7 @@ object KongyingSyncManager {
         val item = itemById[firstLink.itemId]
         val areaId = item?.areaId ?: 0L
         val areaCode = areaById[areaId]?.code ?: ""
-        val space = areaSpaceOverrides[areaCode] ?: "twt702"
+        val space = areaSpaceOverrides[areaCode] ?: areaIdSpaceFallback[areaId] ?: "twt702"
         val coords = dto.position.split(",")
         if (coords.size != 2) return null
         val x = coords[0].trim().toDoubleOrNull() ?: return null

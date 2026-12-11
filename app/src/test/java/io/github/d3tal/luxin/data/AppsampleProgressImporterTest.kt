@@ -61,8 +61,14 @@ class AppsampleProgressImporterTest {
         assertEquals(-667.008759, kzsd.x, 1e-3)
         assertEquals(-3087.293036, kzsd.y, 1e-3)
 
+        // Enkanomiya (map_id=7 -> yxg): verified Seelie as_id=24722 -> Kongying (-1699.0, 2851.0)
+        val yxg = AppsampleProgressImporter.transformToKongying(7, -0.54292, -0.08224)
+        assertNotNull(yxg)
+        assertEquals("yxg", yxg!!.space)
+        assertTrue("yxg residual should be < 10 units", hypot(yxg.x - (-1699.0), yxg.y - 2851.0) < 10.0)
+
         // Unsupported map_id returns null
-        assertNull(AppsampleProgressImporter.transformToKongying(7, -0.5, 0.0))
+        assertNull(AppsampleProgressImporter.transformToKongying(99, -0.5, 0.0))
     }
 
     @Test
@@ -72,6 +78,7 @@ class AppsampleProgressImporterTest {
         val puzzlePt = AppsampleProgressImporter.transformToKongying(2, 0.47, 0.42)!!
         val moonShrinePt = AppsampleProgressImporter.transformToKongying(40, 0.22133, 0.25016)!!
         val kzsdPt = AppsampleProgressImporter.transformToKongying(37, 0.1, 0.05)!!
+        val yxgPt = AppsampleProgressImporter.transformToKongying(7, -0.54292, -0.08224)!!
         val farOculusPt = AppsampleProgressImporter.transformToKongying(2, 0.49, 0.42)!!
 
         val lookup = InMemorySpatialLookup(
@@ -100,6 +107,8 @@ class AppsampleProgressImporterTest {
                 ),
                 // Mnemonic Cluster on kzsd2 (iconId=1286)
                 marker(id = 3001L, space = "kzsd2", x = kzsdPt.x - 4.0, y = kzsdPt.y + 3.0, iconId = 1286L),
+                // Enkanomiya Seelie on yxg (iconId=13)
+                marker(id = 3501L, space = "yxg", x = yxgPt.x + 5.0, y = yxgPt.y - 3.0, iconId = 13L),
                 // Common Chest sitting right on top of a missing Hydroculus: MUST NOT match Hydroculus via fallback!
                 marker(id = 4001L, space = "twt702", x = farOculusPt.x + 3.0, y = farOculusPt.y, iconId = 6L)
             )
@@ -113,8 +122,9 @@ class AppsampleProgressImporterTest {
               {"id": 4, "map_id": 40, "label_id": 8, "label_name": "Mondstadt", "lng": 0.22133, "lat": 0.25016},
               {"id": 5, "map_id": 37, "label_id": 791, "label_name": "Mnemonic Cluster", "lng": 0.1, "lat": 0.05},
               {"id": 6, "map_id": 2, "label_id": 508, "label_name": "Hydroculus", "lng": 0.49, "lat": 0.42},
-              {"id": 7, "map_id": 7, "label_id": 18, "label_name": "Seelie", "lng": -0.54, "lat": -0.08},
-              {"id": 8, "map_id": 0, "label_id": 0, "label_name": null, "lng": 0.0, "lat": 0.0}
+              {"id": 7, "map_id": 7, "label_id": 18, "label_name": "Seelie", "lng": -0.54292, "lat": -0.08224},
+              {"id": 8, "map_id": 99, "label_id": 18, "label_name": "Seelie", "lng": -0.54, "lat": -0.08},
+              {"id": 9, "map_id": 0, "label_id": 0, "label_name": null, "lng": 0.0, "lat": 0.0}
             ]
         """.trimIndent()
 
@@ -125,16 +135,16 @@ class AppsampleProgressImporterTest {
         )
 
         assertEquals(DetectedImportFormat.APPSAMPLE_COLLECTED, parsed.format)
-        assertEquals(setOf(1001L, 1002L, 1003L, 2001L, 3001L), parsed.progress.mapTo(HashSet()) { it.markerId })
+        assertEquals(setOf(1001L, 1002L, 1003L, 2001L, 3001L, 3501L), parsed.progress.mapTo(HashSet()) { it.markerId })
         assertTrue(parsed.progress.all { it.collectedAt == 12_345L })
 
         val stats = parsed.externalStats
         assertNotNull(stats)
-        assertEquals(8, stats!!.sourceTotal)
-        assertEquals(4, stats.matchedExact)
+        assertEquals(9, stats!!.sourceTotal)
+        assertEquals(5, stats.matchedExact)
         assertEquals(1, stats.matchedFallback)
         assertEquals(1, stats.unmatchedNoTransform)
-        assertEquals(setOf(7), stats.unsupportedMapIds)
+        assertEquals(setOf(99), stats.unsupportedMapIds)
         assertEquals(1, stats.unmatchedNoNeighbor)
         assertEquals(1, stats.invalidEntries)
         assertEquals(3, parsed.unknownIdCount)
@@ -142,7 +152,7 @@ class AppsampleProgressImporterTest {
         val summary = ImportReport(
             format = parsed.format,
             mode = ImportMode.MERGE,
-            importedProgressCount = 5,
+            importedProgressCount = 6,
             alreadyPresentCount = 0,
             unknownIdCount = parsed.unknownIdCount,
             skippedFieldsCount = parsed.skippedFieldsCount,
@@ -150,8 +160,8 @@ class AppsampleProgressImporterTest {
             externalStats = stats
         ).toSummaryText()
         assertTrue(summary.contains("Карта AppSample"))
-        assertTrue(summary.contains("сопоставлено 5 из 8"))
-        assertTrue(summary.contains("map_id=7"))
+        assertTrue(summary.contains("сопоставлено 6 из 9"))
+        assertTrue(summary.contains("map_id=99"))
     }
 
     @Test
@@ -214,5 +224,32 @@ class AppsampleProgressImporterTest {
         assertTrue(rec.hasAnyItemId(setOf(122L)))
         assertTrue(rec.hasAnyIconId(setOf(8L)))
         assertTrue(rec.hasAnyIconId(setOf(9L)))
+    }
+
+    @Test
+    fun `KongyingSyncManager resolves moon2 kzsd2 and yxg spaces even when areaById cache is empty`() {
+        val dtoMoon = KongyingMarkerDto(
+            id = 1L,
+            position = "7388.9,-4486.3",
+            itemList = listOf(MarkerItemLink(itemId = 500L, iconId = 1167L))
+        )
+        val dtoKzsd = KongyingMarkerDto(
+            id = 2L,
+            position = "-667.0,-3087.3",
+            itemList = listOf(MarkerItemLink(itemId = 501L, iconId = 1286L))
+        )
+        val dtoYxg = KongyingMarkerDto(
+            id = 3L,
+            position = "-1699.0,2851.0",
+            itemList = listOf(MarkerItemLink(itemId = 502L, iconId = 13L))
+        )
+        val items = mapOf(
+            500L to KongyingItem(id = 500L, areaId = 56L, iconId = 1167L),
+            501L to KongyingItem(id = 501L, areaId = 55L, iconId = 1286L),
+            502L to KongyingItem(id = 502L, areaId = 15L, iconId = 13L)
+        )
+        assertEquals("moon2", KongyingSyncManager.toLocalMarkerRecord(dtoMoon, items, emptyMap())?.space)
+        assertEquals("kzsd2", KongyingSyncManager.toLocalMarkerRecord(dtoKzsd, items, emptyMap())?.space)
+        assertEquals("yxg", KongyingSyncManager.toLocalMarkerRecord(dtoYxg, items, emptyMap())?.space)
     }
 }
