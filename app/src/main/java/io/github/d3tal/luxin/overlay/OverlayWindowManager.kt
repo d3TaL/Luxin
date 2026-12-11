@@ -6,6 +6,7 @@ import android.hardware.input.InputManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -15,26 +16,28 @@ import io.github.d3tal.luxin.ui.theme.LuxinOverlayTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * Manages all [WindowManager] windows owned by [OverlayService]:
- * 1. Passive minimap marker overlay (non-touchable, [passiveAlpha]).
- * 2. Passive big-map marker overlay (non-touchable, [passiveAlpha]).
- * 3. Draggable edge handle (small touchable Compose window).
- * 4. On-demand menu/calibration/dev panel (touchable Compose window, attached only while open).
+ * 1. Single passive full-screen container (non-touchable, [computePassiveAlpha]) hosting both
+ *    [BigMapMarkerOverlay] and [MinimapMarkerOverlay] so Android's InputDispatcher sees only one
+ *    obscuring window and markers can render at ~79% opacity instead of 50%.
+ * 2. Draggable edge handle (small touchable Compose window).
+ * 3. On-demand menu/filters/selection/calibration/dev panel (touchable Compose window, attached only while open).
  */
 class OverlayWindowManager(private val context: Context) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private var passiveContainer: FrameLayout? = null
+    private var passiveParams: WindowManager.LayoutParams? = null
+
     var minimapOverlay: MinimapMarkerOverlay? = null
         private set
-    private var minimapParams: WindowManager.LayoutParams? = null
+    private var minimapLayoutParams: FrameLayout.LayoutParams? = null
 
     var bigMapOverlay: BigMapMarkerOverlay? = null
         private set
-    private var bigMapParams: WindowManager.LayoutParams? = null
 
     private var edgeHandleView: OverlayEdgeHandleView? = null
     private var edgeHandleParams: WindowManager.LayoutParams? = null
@@ -44,7 +47,7 @@ class OverlayWindowManager(private val context: Context) {
     private var panelLifecycle: OverlayComposeLifecycleOwner? = null
 
     val isAttached: Boolean
-        get() = minimapOverlay != null
+        get() = passiveContainer != null
 
     fun displayBounds(): Pair<Int, Int> {
         val b = wm.maximumWindowMetrics.bounds
@@ -57,13 +60,15 @@ class OverlayWindowManager(private val context: Context) {
     }
 
     /**
-     * InputDispatcher combines two overlapping non-touchable windows as 1 - (1 - alpha)^2.
-     * Keep a small margin below [InputManager.maximumObscuringOpacityForTouch] so game touches pass through.
+     * Because minimap and big-map passive overlays share a single non-touchable window,
+     * InputDispatcher checks `window.alpha <= maximumObscuringOpacityForTouch` directly
+     * (no squared double-window penalty), allowing ~0.79 opacity on Android 12+ (limit 0.80)
+     * while keeping every game touch unblocked.
      */
     private fun computePassiveAlpha(): Float {
         val opacityLimit = requireNotNull(context.getSystemService(InputManager::class.java))
             .maximumObscuringOpacityForTouch
-        return minOf(0.5f, 1f - sqrt(1f - 0.99f * opacityLimit.coerceIn(0f, 1f)))
+        return computeSingleWindowPassiveAlpha(opacityLimit)
     }
 
     fun attachBaseWindows(
@@ -76,9 +81,9 @@ class OverlayWindowManager(private val context: Context) {
         MapIconRepository.preloadCatalogAsync(context)
         val passiveAlpha = computePassiveAlpha()
 
-        val mmParams = WindowManager.LayoutParams(
-            1,
-            1,
+        val containerParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -91,7 +96,7 @@ class OverlayWindowManager(private val context: Context) {
             fitInsetsTypes = 0
             alpha = passiveAlpha
         }
-        applyCalibrationToParams(mmParams, calibration)
+
         val mmView = MinimapMarkerOverlay(context).apply {
             setRingRadius(calibration.r)
             val invalidateMinimap: () -> Unit = { postInvalidate() }
@@ -100,22 +105,9 @@ class OverlayWindowManager(private val context: Context) {
             }
             visibility = View.INVISIBLE
         }
+        val mmLayoutParams = FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.START)
+        applyCalibrationToChild(mmView, mmLayoutParams, calibration)
 
-        val bmParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            fitInsetsTypes = 0
-            alpha = passiveAlpha
-        }
         val bmView = BigMapMarkerOverlay(context).apply {
             setDisplayMetrics(context.resources.displayMetrics)
             val invalidateBigMap: () -> Unit = { postInvalidate() }
@@ -123,6 +115,17 @@ class OverlayWindowManager(private val context: Context) {
                 MapIconRepository.getCachedBitmapForIconId(context, iconId, invalidateBigMap)
             }
             visibility = View.INVISIBLE
+        }
+        val bmLayoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+
+        val container = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(bmView, bmLayoutParams)
+            addView(mmView, mmLayoutParams)
         }
 
         val prefs = uiStateFlow.value.preferences
@@ -149,17 +152,17 @@ class OverlayWindowManager(private val context: Context) {
         hLifecycle.attachTo(handleViewRef)
         hLifecycle.start()
 
+        passiveContainer = container
+        passiveParams = containerParams
         minimapOverlay = mmView
-        minimapParams = mmParams
+        minimapLayoutParams = mmLayoutParams
         bigMapOverlay = bmView
-        bigMapParams = bmParams
         edgeHandleView = handleViewRef
         edgeHandleParams = handleParams
         handleLifecycle = hLifecycle
 
         try {
-            wm.addView(mmView, mmParams)
-            wm.addView(bmView, bmParams)
+            wm.addView(container, containerParams)
             wm.addView(handleViewRef, handleParams)
         } catch (e: Exception) {
             detachAll()
@@ -168,11 +171,11 @@ class OverlayWindowManager(private val context: Context) {
     }
 
     fun updateMinimapCalibration(calibration: RingCalibration) {
-        val params = minimapParams ?: return
+        val params = minimapLayoutParams ?: return
         val view = minimapOverlay ?: return
-        applyCalibrationToParams(params, calibration)
+        applyCalibrationToChild(view, params, calibration)
         view.setRingRadius(calibration.r)
-        safeUpdateLayout(view, params)
+        view.layoutParams = params
         view.invalidate()
     }
 
@@ -250,13 +253,12 @@ class OverlayWindowManager(private val context: Context) {
         edgeHandleParams = null
         handleLifecycle = null
 
-        bigMapOverlay?.let { safeRemoveView(it) }
+        passiveContainer?.let { safeRemoveView(it) }
+        passiveContainer = null
+        passiveParams = null
         bigMapOverlay = null
-        bigMapParams = null
-
-        minimapOverlay?.let { safeRemoveView(it) }
         minimapOverlay = null
-        minimapParams = null
+        minimapLayoutParams = null
     }
 
     private fun buildEdgeHandleParams(side: HandleSide, yPx: Int): WindowManager.LayoutParams =
@@ -275,12 +277,16 @@ class OverlayWindowManager(private val context: Context) {
             y = yPx
         }
 
-    private fun applyCalibrationToParams(params: WindowManager.LayoutParams, calibration: RingCalibration) {
+    private fun applyCalibrationToChild(
+        view: View,
+        params: FrameLayout.LayoutParams,
+        calibration: RingCalibration
+    ) {
         val size = ceil(calibration.r * 2f + 8f).toInt()
         params.width = size
         params.height = size
-        params.x = (calibration.cx - size / 2f).roundToInt()
-        params.y = (calibration.cy - size / 2f).roundToInt()
+        view.translationX = calibration.cx - size / 2f
+        view.translationY = calibration.cy - size / 2f
     }
 
     private fun safeUpdateLayout(view: View, params: WindowManager.LayoutParams) {
@@ -296,6 +302,19 @@ class OverlayWindowManager(private val context: Context) {
             wm.removeView(view)
         } catch (_: Exception) {
             // Already detached.
+        }
+    }
+
+    companion object {
+        /**
+         * Computes maximum safe passive overlay opacity for a single non-touchable window:
+         * stays strictly below Android's [opacityLimit] (`maximumObscuringOpacityForTouch`, 0.80f
+         * on Android 12+) so untrusted-touch filtering never blocks game touches.
+         */
+        internal fun computeSingleWindowPassiveAlpha(opacityLimit: Float): Float {
+            val clamped = opacityLimit.coerceIn(0f, 1f)
+            if (clamped <= 0f) return 0f
+            return maxOf(clamped - 0.01f, clamped * 0.95f).coerceAtMost(0.95f)
         }
     }
 }

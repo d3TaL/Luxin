@@ -189,4 +189,21 @@ class OverlayStateMachineTest {
         assertEquals(OverlayPreferences.DEFAULT_HANDLE_Y_FRACTION, OverlayPreferences.clampHandleY(Float.POSITIVE_INFINITY), 1e-6f)
         assertEquals(0.5f, OverlayPreferences.clampHandleY(0.5f), 1e-6f)
     }
+
+    @Test
+    fun `single-window passive alpha maximizes marker visibility while staying strictly below Android touch limit`() {
+        val androidDefault = OverlayWindowManager.computeSingleWindowPassiveAlpha(0.8f)
+        assertEquals(0.79f, androidDefault, 1e-5f)
+        assertTrue(androidDefault < 0.8f)
+
+        val strictLimit = OverlayWindowManager.computeSingleWindowPassiveAlpha(0.5f)
+        assertEquals(0.49f, strictLimit, 1e-5f)
+        assertTrue(strictLimit < 0.5f)
+
+        val tinyLimit = OverlayWindowManager.computeSingleWindowPassiveAlpha(0.05f)
+        assertTrue(tinyLimit > 0f && tinyLimit < 0.05f)
+
+        assertEquals(0.95f, OverlayWindowManager.computeSingleWindowPassiveAlpha(1.0f), 1e-5f)
+        assertEquals(0f, OverlayWindowManager.computeSingleWindowPassiveAlpha(0f), 1e-5f)
+    }
 }
