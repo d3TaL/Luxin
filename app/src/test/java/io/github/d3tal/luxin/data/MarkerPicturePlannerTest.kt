@@ -36,10 +36,10 @@ class MarkerPicturePlannerTest {
         KongyingArea(id = 2L, name = "璃月港", code = "A:LY:LIYUE", parentId = 1L, isFinal = true)
     )
 
-    private val ruCatalog = BundledRuCatalog(
-        items = emptyMap(),
-        areas = mapOf(5L to "Мондштадт", 1L to "Ли Юэ"),
-        chsToRu = emptyMap()
+    private val ruCatalog = RuLocalizationCatalog(
+        chsToRu = emptyMap(),
+        areasById = mapOf(5L to "Мондштадт", 1L to "Ли Юэ"),
+        itemTypesById = emptyMap()
     )
 
     @Test

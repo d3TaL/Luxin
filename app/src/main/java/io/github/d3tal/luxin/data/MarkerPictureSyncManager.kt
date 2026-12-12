@@ -92,7 +92,7 @@ object MarkerPicturePlanner {
         areas: List<KongyingArea>,
         markers: List<LocalMarkerRecord>,
         manualOverrides: Map<Pair<String, Long>, String>,
-        ruCatalog: BundledRuCatalog,
+        ruCatalog: RuLocalizationCatalog,
         collectedIds: Set<Long> = emptySet(),
         hiddenIds: Set<Long> = emptySet(),
         skipCollected: Boolean = true,
