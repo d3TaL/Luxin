@@ -49,6 +49,10 @@ class OverlayWindowManager(private val context: Context) {
     private var quickCollectView: ComposeView? = null
     private var quickCollectParams: WindowManager.LayoutParams? = null
     private var quickCollectLifecycle: OverlayComposeLifecycleOwner? = null
+    private var quickCollectExpanded: Boolean = false
+
+    private var hintZoomView: ComposeView? = null
+    private var hintZoomLifecycle: OverlayComposeLifecycleOwner? = null
 
     val isAttached: Boolean
         get() = passiveContainer != null
@@ -185,10 +189,10 @@ class OverlayWindowManager(private val context: Context) {
         val qcView = quickCollectView
         val qcParams = quickCollectParams
         if (qcView != null && qcParams != null) {
-            val (qx, qy) = computeQuickCollectPosition(calibration)
-            if (qcParams.x != qx || qcParams.y != qy) {
-                qcParams.x = qx
-                qcParams.y = qy
+            val placement = computeQuickCollectPlacement(calibration, quickCollectExpanded)
+            if (qcParams.x != placement.x || qcParams.y != placement.y) {
+                qcParams.x = placement.x
+                qcParams.y = placement.y
                 safeUpdateLayout(qcView, qcParams)
             }
         }
@@ -255,17 +259,22 @@ class OverlayWindowManager(private val context: Context) {
         panelLifecycle = null
     }
 
-    fun attachQuickCollect(calibration: RingCalibration, content: @Composable () -> Unit) {
-        val (qx, qy) = computeQuickCollectPosition(calibration)
+    fun attachQuickCollect(
+        calibration: RingCalibration,
+        hintExpanded: Boolean,
+        content: @Composable () -> Unit
+    ): Boolean {
+        quickCollectExpanded = hintExpanded
+        val placement = computeQuickCollectPlacement(calibration, hintExpanded)
         val existing = quickCollectView
         val existingParams = quickCollectParams
         if (existing != null && existingParams != null) {
-            if (existingParams.x != qx || existingParams.y != qy) {
-                existingParams.x = qx
-                existingParams.y = qy
+            if (existingParams.x != placement.x || existingParams.y != placement.y) {
+                existingParams.x = placement.x
+                existingParams.y = placement.y
                 safeUpdateLayout(existing, existingParams)
             }
-            return
+            return placement.expandToLeft
         }
 
         val qcLifecycle = OverlayComposeLifecycleOwner()
@@ -293,8 +302,8 @@ class OverlayWindowManager(private val context: Context) {
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
-            x = qx
-            y = qy
+            x = placement.x
+            y = placement.y
         }
 
         quickCollectView = view
@@ -306,6 +315,7 @@ class OverlayWindowManager(private val context: Context) {
             detachQuickCollect()
             throw e
         }
+        return placement.expandToLeft
     }
 
     fun detachQuickCollect() {
@@ -314,16 +324,66 @@ class OverlayWindowManager(private val context: Context) {
         quickCollectView = null
         quickCollectParams = null
         quickCollectLifecycle = null
+        quickCollectExpanded = false
+    }
+
+    fun attachHintZoom(content: @Composable () -> Unit) {
+        if (hintZoomView != null) return
+        val zLifecycle = OverlayComposeLifecycleOwner()
+        val view = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LuxinOverlayTheme {
+                    content()
+                }
+            }
+        }
+        zLifecycle.attachTo(view)
+        zLifecycle.start()
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+        }
+
+        hintZoomView = view
+        hintZoomLifecycle = zLifecycle
+        try {
+            wm.addView(view, params)
+        } catch (e: Exception) {
+            detachHintZoom()
+            throw e
+        }
+    }
+
+    fun detachHintZoom() {
+        hintZoomView?.let { safeRemoveView(it) }
+        hintZoomLifecycle?.destroy()
+        hintZoomView = null
+        hintZoomLifecycle = null
     }
 
     fun setMinimapTemporaryVisibility(visible: Boolean) {
         val view = minimapOverlay ?: return
         view.visibility = if (visible && view.hasVisibleContent) View.VISIBLE else View.INVISIBLE
-        if (!visible) detachQuickCollect()
+        if (!visible) {
+            detachQuickCollect()
+            detachHintZoom()
+        }
     }
 
     fun detachAll() {
         detachPanel()
+        detachHintZoom()
         detachQuickCollect()
         edgeHandleView?.let { safeRemoveView(it) }
         handleLifecycle?.destroy()
@@ -368,15 +428,20 @@ class OverlayWindowManager(private val context: Context) {
         view.translationY = calibration.cy - size / 2f
     }
 
-    private fun computeQuickCollectPosition(calibration: RingCalibration): Pair<Int, Int> {
+    private fun computeQuickCollectPlacement(
+        calibration: RingCalibration,
+        hintExpanded: Boolean
+    ): QuickCollectWindowPlacement {
         val (w, h) = displayBounds()
         val density = context.resources.displayMetrics.density
-        return QuickCollectWindowPositioner.computePositionPx(
+        val widthDp = if (hintExpanded) 504f else 276f
+        val heightDp = if (hintExpanded) 128f else 52f
+        return QuickCollectWindowPositioner.computePlacementPx(
             calibration = calibration,
             screenWidth = w,
             screenHeight = h,
-            pillWidthPx = (248f * density).roundToInt(),
-            pillHeightPx = (52f * density).roundToInt(),
+            windowWidthPx = (widthDp * density).roundToInt(),
+            windowHeightPx = (heightDp * density).roundToInt(),
             gapPx = (10f * density).roundToInt(),
             marginPx = (12f * density).roundToInt()
         )

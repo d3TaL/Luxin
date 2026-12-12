@@ -102,6 +102,12 @@ object MinimapMarkerFilter {
     /** Minimum advantage a challenger needs to steal lock from the current quick-collect target. */
     const val QUICK_COLLECT_SWITCH_ADVANTAGE = 0.06f
 
+    /**
+     * Exit radius while the hint preview is open: the target stays pinned anywhere inside the
+     * minimap ring so the player can walk around the spot while looking at the screenshot.
+     */
+    const val QUICK_COLLECT_PINNED_EXIT_RATIO = 1.0f
+
     fun isSurfaceLayerId(layerId: String): Boolean =
         layerId == "surface" || layerId.startsWith("surface_")
 
@@ -174,6 +180,7 @@ object MinimapMarkerFilter {
         includeQuickCollect: Boolean = true,
         skippedQuickCollectIds: Set<Long> = emptySet(),
         previousQuickCollectId: Long? = null,
+        pinQuickCollectTarget: Boolean = false,
         maxMarkers: Int = DEFAULT_MAX_MARKERS,
         maxIndicators: Int = DEFAULT_MAX_INDICATORS,
         queryRect: (space: String, minX: Double, minY: Double, maxX: Double, maxY: Double) -> List<LocalMarkerRecord> =
@@ -213,6 +220,11 @@ object MinimapMarkerFilter {
         val proximityCandidates = if (includeQuickCollect) {
             ArrayList<QuickCollectTarget>(4)
         } else null
+        val quickExitRatio = if (pinQuickCollectTarget && previousQuickCollectId != null) {
+            QUICK_COLLECT_PINNED_EXIT_RATIO
+        } else {
+            QUICK_COLLECT_EXIT_RATIO
+        }
 
         for (record in candidates) {
             if (record.id in hiddenMarkerIds) continue
@@ -257,7 +269,7 @@ object MinimapMarkerFilter {
                 if (proximityCandidates != null &&
                     !collected &&
                     record.id !in skippedQuickCollectIds &&
-                    distanceRatio <= QUICK_COLLECT_EXIT_RATIO
+                    distanceRatio <= quickExitRatio
                 ) {
                     proximityCandidates.add(
                         QuickCollectTarget(
@@ -314,7 +326,9 @@ object MinimapMarkerFilter {
         val quickTarget = if (proximityCandidates != null) {
             selectQuickCollectTarget(
                 candidates = proximityCandidates,
-                previousTargetId = previousQuickCollectId
+                previousTargetId = previousQuickCollectId,
+                exitRatio = quickExitRatio,
+                allowSteal = !pinQuickCollectTarget
             )
         } else null
 
@@ -331,7 +345,9 @@ object MinimapMarkerFilter {
      */
     fun selectQuickCollectTarget(
         candidates: List<QuickCollectTarget>,
-        previousTargetId: Long?
+        previousTargetId: Long?,
+        exitRatio: Float = QUICK_COLLECT_EXIT_RATIO,
+        allowSteal: Boolean = true
     ): QuickCollectTarget? {
         if (candidates.isEmpty()) return null
 
@@ -341,11 +357,11 @@ object MinimapMarkerFilter {
         )
 
         val current = previousTargetId?.let { prevId ->
-            candidates.firstOrNull { it.record.id == prevId && it.distanceRatio <= QUICK_COLLECT_EXIT_RATIO }
+            candidates.firstOrNull { it.record.id == prevId && it.distanceRatio <= exitRatio }
         }
 
         if (current != null) {
-            if (bestNew != null && bestNew.record.id != current.record.id) {
+            if (allowSteal && bestNew != null && bestNew.record.id != current.record.id) {
                 val bestEligibleToSteal = bestNew.distanceRatio <= QUICK_COLLECT_ENTER_RATIO
                 val upgradesFloor = current.layerMatch != MinimapLayerMatch.EXACT &&
                     bestNew.layerMatch == MinimapLayerMatch.EXACT
@@ -362,11 +378,44 @@ object MinimapMarkerFilter {
     }
 }
 
+data class QuickCollectWindowPlacement(
+    val x: Int,
+    val y: Int,
+    val expandToLeft: Boolean
+)
+
 /**
  * Pure screen-coordinate helper for placing the floating quick-collect pill next to the minimap
  * ring without overlapping the minimap or clipping past display edges.
  */
 object QuickCollectWindowPositioner {
+
+    fun computePlacementPx(
+        calibration: RingCalibration,
+        screenWidth: Int,
+        screenHeight: Int,
+        windowWidthPx: Int,
+        windowHeightPx: Int,
+        gapPx: Int,
+        marginPx: Int
+    ): QuickCollectWindowPlacement {
+        val safeW = screenWidth.coerceAtLeast(windowWidthPx + marginPx * 2)
+        val safeH = screenHeight.coerceAtLeast(windowHeightPx + marginPx * 2)
+        val rightCandidate = (calibration.cx + calibration.r + gapPx).roundToInt()
+        val (x, expandToLeft) = if (rightCandidate + windowWidthPx <= safeW - marginPx) {
+            rightCandidate to false
+        } else {
+            val leftCandidate = (calibration.cx - calibration.r - gapPx - windowWidthPx).roundToInt()
+            if (leftCandidate >= marginPx) {
+                leftCandidate to true
+            } else {
+                rightCandidate.coerceIn(marginPx, safeW - windowWidthPx - marginPx) to false
+            }
+        }
+        val preferredY = (calibration.cy + calibration.r * 0.10f).roundToInt()
+        val y = preferredY.coerceIn(marginPx, safeH - windowHeightPx - marginPx)
+        return QuickCollectWindowPlacement(x = x, y = y, expandToLeft = expandToLeft)
+    }
 
     fun computePositionPx(
         calibration: RingCalibration,
@@ -377,21 +426,15 @@ object QuickCollectWindowPositioner {
         gapPx: Int,
         marginPx: Int
     ): Pair<Int, Int> {
-        val safeW = screenWidth.coerceAtLeast(pillWidthPx + marginPx * 2)
-        val safeH = screenHeight.coerceAtLeast(pillHeightPx + marginPx * 2)
-        val rightCandidate = (calibration.cx + calibration.r + gapPx).roundToInt()
-        val x = if (rightCandidate + pillWidthPx <= safeW - marginPx) {
-            rightCandidate
-        } else {
-            val leftCandidate = (calibration.cx - calibration.r - gapPx - pillWidthPx).roundToInt()
-            if (leftCandidate >= marginPx) {
-                leftCandidate
-            } else {
-                rightCandidate.coerceIn(marginPx, safeW - pillWidthPx - marginPx)
-            }
-        }
-        val preferredY = (calibration.cy + calibration.r * 0.10f).roundToInt()
-        val y = preferredY.coerceIn(marginPx, safeH - pillHeightPx - marginPx)
-        return x to y
+        val placement = computePlacementPx(
+            calibration = calibration,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            windowWidthPx = pillWidthPx,
+            windowHeightPx = pillHeightPx,
+            gapPx = gapPx,
+            marginPx = marginPx
+        )
+        return placement.x to placement.y
     }
 }

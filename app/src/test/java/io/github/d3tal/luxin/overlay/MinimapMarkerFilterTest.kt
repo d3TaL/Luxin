@@ -316,15 +316,71 @@ class MinimapMarkerFilterTest {
         assertTrue("Expected within screen height: y=$ry", ry in 36..1264)
 
         val rightRing = RingCalibration(cx = 2900f, cy = 208f, r = 176f)
-        val (lx, _) = QuickCollectWindowPositioner.computePositionPx(
+        val rightPlacement = QuickCollectWindowPositioner.computePlacementPx(
             calibration = rightRing,
             screenWidth = 3120,
             screenHeight = 1440,
-            pillWidthPx = 600,
-            pillHeightPx = 140,
+            windowWidthPx = 600,
+            windowHeightPx = 140,
             gapPx = 30,
             marginPx = 36
         )
-        assertTrue("Expected flipped to left of minimap: x=$lx", lx + 600 <= (rightRing.cx - rightRing.r).toInt())
+        assertTrue("Expected flipped to left of minimap: x=${rightPlacement.x}", rightPlacement.x + 600 <= (rightRing.cx - rightRing.r).toInt())
+        assertTrue("Expected expandToLeft=true near right edge", rightPlacement.expandToLeft)
+
+        val leftPlacement = QuickCollectWindowPositioner.computePlacementPx(
+            calibration = leftRing,
+            screenWidth = 3120,
+            screenHeight = 1440,
+            windowWidthPx = 1400,
+            windowHeightPx = 380,
+            gapPx = 30,
+            marginPx = 36
+        )
+        assertEquals(false, leftPlacement.expandToLeft)
+    }
+
+    @Test
+    fun `pinned quick collect target stays locked up to minimap rim and resists closer challengers while hint is open`() {
+        // scale=0.75, r=176 -> 1.0R = 234.67u
+        KongyingMarkerStore.replaceAll(
+            listOf(
+                marker(20, x = 1180.0, y = 2000.0), // +135px / 176 = 0.767R (between 0.36R and 1.0R)
+                marker(21, x = 1010.0, y = 2000.0)  // +7.5px / 176 = 0.043R (right on top of player)
+            )
+        )
+
+        // When hint is NOT pinned, 20 at 0.767R is dropped and 21 takes over
+        val unpinned = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            previousQuickCollectId = 20L,
+            pinQuickCollectTarget = false
+        )
+        assertEquals(21L, unpinned.quickCollectTarget?.record?.id)
+
+        // When hint IS open (pinned), 20 stays locked at 0.767R even though 21 is right beside the player
+        val pinned = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            previousQuickCollectId = 20L,
+            pinQuickCollectTarget = true
+        )
+        assertEquals(20L, pinned.quickCollectTarget?.record?.id)
+
+        // Once 20 leaves the minimap ring (> 1.0R), pin releases cleanly
+        KongyingMarkerStore.replaceAll(
+            listOf(marker(20, x = 1300.0, y = 2000.0)) // +225px > 176px (> 1.0R)
+        )
+        val escaped = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            previousQuickCollectId = 20L,
+            pinQuickCollectTarget = true
+        )
+        assertEquals(null, escaped.quickCollectTarget)
     }
 }
