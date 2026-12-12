@@ -10,21 +10,26 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Passive Canvas overlay anchored over the calibrated minimap circle.
  *
  * Renders:
  * 1. Projected Kongying markers inside the minimap circle in Genshin-styled circular badges
- *    with smooth alpha fade toward the rim.
- * 2. Optional gold calibration ring while adjusting minimap alignment.
- * 3. Optional bright magenta ring for developer snapshot leak verification.
+ *    with smooth alpha fade toward the rim (and a subtle gold halo on the active quick-collect target).
+ * 2. Directional chevrons + mini icons along the minimap rim pointing toward the nearest off-minimap markers.
+ * 3. Optional gold calibration ring while adjusting minimap alignment.
+ * 4. Optional bright magenta ring for developer snapshot leak verification.
  */
 class MinimapMarkerOverlay(context: Context) : View(context) {
 
     private var ringRadiusPx: Float = 176f
     private var markers: List<ProjectedMinimapMarker> = emptyList()
+    private var directionIndicators: List<MinimapDirectionIndicator> = emptyList()
+    private var highlightedMarkerId: Long? = null
     private var showCalibrationGuide: Boolean = false
     private var showLeakTestRing: Boolean = false
     private var iconResolver: ((Long) -> Bitmap?)? = null
@@ -32,6 +37,8 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
     private fun dp(value: Float) = value * resources.displayMetrics.density
 
     private val clipPath = Path()
+    private val indicatorClipPath = Path()
+    private val chevronPath = Path()
     private val iconRect = RectF()
     private val diamondPath = Path()
 
@@ -52,6 +59,24 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
         color = Color.rgb(154, 168, 194)
         style = Paint.Style.STROKE
         strokeWidth = dp(1.25f)
+    }
+    private val targetHaloFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(211, 188, 142)
+        style = Paint.Style.FILL
+    }
+    private val targetHaloStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(211, 188, 142)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.75f)
+    }
+    private val chevronFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val chevronStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(20, 19, 25)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.25f)
+        strokeJoin = Paint.Join.ROUND
     }
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -114,7 +139,7 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
     )
 
     val hasVisibleContent: Boolean
-        get() = markers.isNotEmpty() || showCalibrationGuide || showLeakTestRing
+        get() = markers.isNotEmpty() || directionIndicators.isNotEmpty() || showCalibrationGuide || showLeakTestRing
 
     fun setRingRadius(radiusPx: Float) {
         if (ringRadiusPx != radiusPx) {
@@ -123,8 +148,14 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
         }
     }
 
-    fun setMarkers(newMarkers: List<ProjectedMinimapMarker>) {
+    fun setMarkers(
+        newMarkers: List<ProjectedMinimapMarker>,
+        newDirections: List<MinimapDirectionIndicator> = emptyList(),
+        targetMarkerId: Long? = null
+    ) {
         markers = newMarkers
+        directionIndicators = newDirections
+        highlightedMarkerId = targetMarkerId
         invalidate()
     }
 
@@ -159,6 +190,10 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
             }
         }
 
+        if (directionIndicators.isNotEmpty()) {
+            drawDirectionIndicators(canvas, cx, cy, r)
+        }
+
         if (showCalibrationGuide) {
             canvas.drawCircle(cx, cy, r, calFillPaint)
             canvas.drawCircle(cx, cy, r, calStrokePaint)
@@ -181,11 +216,22 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
         val innerRadius = dp(3.5f)
         val shadowOffset = dp(1f)
         val resolver = iconResolver
+        val highlightId = highlightedMarkerId
 
         for (item in markers) {
             val mx = cx + item.offsetX
             val my = cy + item.offsetY
             val a = item.alpha.coerceIn(0f, 1f)
+            val isTarget = highlightId != null && item.record.id == highlightId
+
+            if (isTarget) {
+                val haloR = dp(12.5f)
+                val haloY = my - pinSize * 0.35f
+                targetHaloFillPaint.alpha = (55f * a).roundToInt()
+                targetHaloStrokePaint.alpha = (230f * a).roundToInt()
+                canvas.drawCircle(mx, haloY, haloR, targetHaloFillPaint)
+                canvas.drawCircle(mx, haloY, haloR, targetHaloStrokePaint)
+            }
 
             val bitmap = resolver?.invoke(item.record.iconId)
             if (bitmap != null && !bitmap.isRecycled) {
@@ -228,6 +274,94 @@ class MinimapMarkerOverlay(context: Context) : View(context) {
                 diamondPath.lineTo(mx - innerRadius, my)
                 diamondPath.close()
                 canvas.drawPath(diamondPath, glyphPaint)
+            }
+        }
+        bitmapPaint.colorFilter = null
+    }
+
+    private fun drawDirectionIndicators(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val resolver = iconResolver
+        // Draw furthest first so the primary (closest) direction pointer always renders cleanly on top.
+        for (idx in directionIndicators.indices.reversed()) {
+            val ind = directionIndicators[idx]
+            val a = ind.alpha.coerceIn(0f, 1f)
+            val ux = cos(ind.angleRad.toDouble()).toFloat()
+            val uy = sin(ind.angleRad.toDouble()).toFloat()
+            // Perpendicular unit vector
+            val px = -uy
+            val py = ux
+
+            // 1. Outward chevron pointer just outside the minimap ring edge
+            val tipDist = r + if (ind.isPrimaryTarget) dp(8.5f) else dp(6.5f)
+            val baseDist = r + dp(1.2f)
+            val halfSpan = if (ind.isPrimaryTarget) dp(4.8f) else dp(3.8f)
+            val notchDist = r + dp(2.4f)
+
+            val tipX = cx + ux * tipDist
+            val tipY = cy + uy * tipDist
+            val leftX = cx + ux * baseDist + px * halfSpan
+            val leftY = cy + uy * baseDist + py * halfSpan
+            val notchX = cx + ux * notchDist
+            val notchY = cy + uy * notchDist
+            val rightX = cx + ux * baseDist - px * halfSpan
+            val rightY = cy + uy * baseDist - py * halfSpan
+
+            chevronPath.reset()
+            chevronPath.moveTo(tipX, tipY)
+            chevronPath.lineTo(leftX, leftY)
+            chevronPath.lineTo(notchX, notchY)
+            chevronPath.lineTo(rightX, rightY)
+            chevronPath.close()
+
+            chevronFillPaint.color = when {
+                ind.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND -> Color.rgb(154, 168, 194)
+                ind.isPrimaryTarget -> Color.rgb(211, 188, 142) // Genshin gold
+                else -> Color.rgb(236, 229, 216) // Warm cream
+            }
+            chevronFillPaint.alpha = (245f * a).roundToInt()
+            chevronStrokePaint.alpha = (230f * a).roundToInt()
+            canvas.drawPath(chevronPath, chevronFillPaint)
+            canvas.drawPath(chevronPath, chevronStrokePaint)
+
+            // 2. Compact icon badge right on the inner edge of the ring so the player sees WHAT is in that direction
+            val badgeR = if (ind.isPrimaryTarget) dp(6.8f) else dp(5.5f)
+            val badgeCenterDist = r - badgeR * 0.55f
+            val bx = cx + ux * badgeCenterDist
+            val by = cy + uy * badgeCenterDist
+
+            backdropPaint.alpha = (230f * a).roundToInt()
+            canvas.drawCircle(bx, by, badgeR, backdropPaint)
+
+            val ringPaint = if (ind.isPrimaryTarget && ind.layerMatch == MinimapLayerMatch.EXACT) {
+                exactRingPaint
+            } else {
+                genericRingPaint
+            }
+            ringPaint.alpha = (235f * a).roundToInt()
+            canvas.drawCircle(bx, by, badgeR, ringPaint)
+
+            val bitmap = resolver?.invoke(ind.record.iconId)
+            if (bitmap != null && !bitmap.isRecycled) {
+                val saved = canvas.save()
+                indicatorClipPath.reset()
+                indicatorClipPath.addCircle(bx, by, (badgeR - dp(1f)).coerceAtLeast(1f), Path.Direction.CW)
+                canvas.clipPath(indicatorClipPath)
+                try {
+                    val iconHalf = badgeR * 0.92f
+                    iconRect.set(bx - iconHalf, by - iconHalf, bx + iconHalf, by + iconHalf)
+                    bitmapPaint.alpha = (245f * a).roundToInt()
+                    bitmapPaint.colorFilter = if (ind.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+                        dimmedColorFilter
+                    } else null
+                    canvas.drawBitmap(bitmap, null, iconRect, bitmapPaint)
+                } finally {
+                    canvas.restoreToCount(saved)
+                }
+            } else {
+                val dotR = badgeR * 0.45f
+                glyphPaint.color = itemPalette[(ind.record.itemId.hashCode() and 0x7FFFFFFF) % itemPalette.size]
+                glyphPaint.alpha = (240f * a).roundToInt()
+                canvas.drawCircle(bx, by, dotR, glyphPaint)
             }
         }
         bitmapPaint.colorFilter = null

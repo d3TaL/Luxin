@@ -45,6 +45,8 @@ data class OverlayPreferences(
     val handleSide: HandleSide = HandleSide.RIGHT,
     val handleYFraction: Float = DEFAULT_HANDLE_Y_FRACTION,
     val showMinimapMarkers: Boolean = true,
+    val showMinimapDirections: Boolean = true,
+    val showQuickCollectButton: Boolean = true,
     val showBigMapMarkers: Boolean = true,
     val showCollectedDimmed: Boolean = false,
     val developerMode: Boolean = false,

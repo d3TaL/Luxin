@@ -14,6 +14,8 @@ object OverlayPrefsStore {
     private const val KEY_HANDLE_SIDE = "handle_side"
     private const val KEY_HANDLE_Y = "handle_y_fraction"
     private const val KEY_SHOW_MINIMAP = "show_minimap_markers"
+    private const val KEY_SHOW_MINIMAP_DIRECTIONS = "show_minimap_directions"
+    private const val KEY_SHOW_QUICK_COLLECT = "show_quick_collect_button"
     private const val KEY_SHOW_BIGMAP = "show_bigmap_markers"
     private const val KEY_SHOW_COLLECTED = "show_collected_dimmed"
     private const val KEY_DEV_MODE = "developer_mode"
@@ -44,6 +46,8 @@ object OverlayPrefsStore {
             handleSide = side,
             handleYFraction = yFraction,
             showMinimapMarkers = prefs.getBoolean(KEY_SHOW_MINIMAP, true),
+            showMinimapDirections = prefs.getBoolean(KEY_SHOW_MINIMAP_DIRECTIONS, true),
+            showQuickCollectButton = prefs.getBoolean(KEY_SHOW_QUICK_COLLECT, true),
             showBigMapMarkers = prefs.getBoolean(KEY_SHOW_BIGMAP, true),
             showCollectedDimmed = prefs.getBoolean(KEY_SHOW_COLLECTED, false),
             developerMode = prefs.getBoolean(KEY_DEV_MODE, false),
@@ -68,6 +72,8 @@ object OverlayPrefsStore {
             .putString(KEY_HANDLE_SIDE, updated.handleSide.name)
             .putFloat(KEY_HANDLE_Y, updated.handleYFraction)
             .putBoolean(KEY_SHOW_MINIMAP, updated.showMinimapMarkers)
+            .putBoolean(KEY_SHOW_MINIMAP_DIRECTIONS, updated.showMinimapDirections)
+            .putBoolean(KEY_SHOW_QUICK_COLLECT, updated.showQuickCollectButton)
             .putBoolean(KEY_SHOW_BIGMAP, updated.showBigMapMarkers)
             .putBoolean(KEY_SHOW_COLLECTED, updated.showCollectedDimmed)
             .putBoolean(KEY_DEV_MODE, updated.developerMode)

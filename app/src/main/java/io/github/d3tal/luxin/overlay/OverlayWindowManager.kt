@@ -46,6 +46,10 @@ class OverlayWindowManager(private val context: Context) {
     private var panelView: ComposeView? = null
     private var panelLifecycle: OverlayComposeLifecycleOwner? = null
 
+    private var quickCollectView: ComposeView? = null
+    private var quickCollectParams: WindowManager.LayoutParams? = null
+    private var quickCollectLifecycle: OverlayComposeLifecycleOwner? = null
+
     val isAttached: Boolean
         get() = passiveContainer != null
 
@@ -177,6 +181,17 @@ class OverlayWindowManager(private val context: Context) {
         view.setRingRadius(calibration.r)
         view.layoutParams = params
         view.invalidate()
+
+        val qcView = quickCollectView
+        val qcParams = quickCollectParams
+        if (qcView != null && qcParams != null) {
+            val (qx, qy) = computeQuickCollectPosition(calibration)
+            if (qcParams.x != qx || qcParams.y != qy) {
+                qcParams.x = qx
+                qcParams.y = qy
+                safeUpdateLayout(qcView, qcParams)
+            }
+        }
     }
 
     fun syncEdgeHandlePosition(side: HandleSide, yFraction: Float) {
@@ -240,13 +255,76 @@ class OverlayWindowManager(private val context: Context) {
         panelLifecycle = null
     }
 
+    fun attachQuickCollect(calibration: RingCalibration, content: @Composable () -> Unit) {
+        val (qx, qy) = computeQuickCollectPosition(calibration)
+        val existing = quickCollectView
+        val existingParams = quickCollectParams
+        if (existing != null && existingParams != null) {
+            if (existingParams.x != qx || existingParams.y != qy) {
+                existingParams.x = qx
+                existingParams.y = qy
+                safeUpdateLayout(existing, existingParams)
+            }
+            return
+        }
+
+        val qcLifecycle = OverlayComposeLifecycleOwner()
+        val view = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LuxinOverlayTheme {
+                    content()
+                }
+            }
+        }
+        qcLifecycle.attachTo(view)
+        qcLifecycle.start()
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            x = qx
+            y = qy
+        }
+
+        quickCollectView = view
+        quickCollectParams = params
+        quickCollectLifecycle = qcLifecycle
+        try {
+            wm.addView(view, params)
+        } catch (e: Exception) {
+            detachQuickCollect()
+            throw e
+        }
+    }
+
+    fun detachQuickCollect() {
+        quickCollectView?.let { safeRemoveView(it) }
+        quickCollectLifecycle?.destroy()
+        quickCollectView = null
+        quickCollectParams = null
+        quickCollectLifecycle = null
+    }
+
     fun setMinimapTemporaryVisibility(visible: Boolean) {
         val view = minimapOverlay ?: return
         view.visibility = if (visible && view.hasVisibleContent) View.VISIBLE else View.INVISIBLE
+        if (!visible) detachQuickCollect()
     }
 
     fun detachAll() {
         detachPanel()
+        detachQuickCollect()
         edgeHandleView?.let { safeRemoveView(it) }
         handleLifecycle?.destroy()
         edgeHandleView = null
@@ -282,11 +360,26 @@ class OverlayWindowManager(private val context: Context) {
         params: FrameLayout.LayoutParams,
         calibration: RingCalibration
     ) {
-        val size = ceil(calibration.r * 2f + 8f).toInt()
+        val marginPx = ceil(16f * context.resources.displayMetrics.density)
+        val size = ceil((calibration.r + marginPx) * 2f).toInt()
         params.width = size
         params.height = size
         view.translationX = calibration.cx - size / 2f
         view.translationY = calibration.cy - size / 2f
+    }
+
+    private fun computeQuickCollectPosition(calibration: RingCalibration): Pair<Int, Int> {
+        val (w, h) = displayBounds()
+        val density = context.resources.displayMetrics.density
+        return QuickCollectWindowPositioner.computePositionPx(
+            calibration = calibration,
+            screenWidth = w,
+            screenHeight = h,
+            pillWidthPx = (248f * density).roundToInt(),
+            pillHeightPx = (52f * density).roundToInt(),
+            gapPx = (10f * density).roundToInt(),
+            marginPx = (12f * density).roundToInt()
+        )
     }
 
     private fun safeUpdateLayout(view: View, params: WindowManager.LayoutParams) {

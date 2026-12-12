@@ -3,7 +3,9 @@ package io.github.d3tal.luxin.overlay
 import io.github.d3tal.luxin.data.KongyingMarkerStore
 import io.github.d3tal.luxin.data.LocalMarkerRecord
 import io.github.d3tal.luxin.tracker.LiveTrackingState
+import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 enum class MinimapLayerMatch {
     /** Marker explicitly belongs to the confirmed current floor (surface or matching region_level). */
@@ -26,12 +28,44 @@ data class ProjectedMinimapMarker(
 )
 
 /**
- * Pure filtering and circular projection for minimap markers.
+ * Directional rim pointer for an uncollected marker near or outside the minimap circle edge.
+ */
+data class MinimapDirectionIndicator(
+    val record: LocalMarkerRecord,
+    val angleRad: Float,
+    val distanceRatio: Float,
+    val alpha: Float,
+    val layerMatch: MinimapLayerMatch,
+    val isPrimaryTarget: Boolean
+)
+
+/**
+ * Active nearby uncollected marker offered to the user via the quick-collect button.
+ */
+data class QuickCollectTarget(
+    val record: LocalMarkerRecord,
+    val distanceRatio: Float,
+    val layerMatch: MinimapLayerMatch
+)
+
+/**
+ * Combined minimap projection output: markers inside the circle, rim directional arrows,
+ * and an optional nearby quick-collect target with hysteresis.
+ */
+data class MinimapOverlayProjection(
+    val insideMarkers: List<ProjectedMinimapMarker> = emptyList(),
+    val directionIndicators: List<MinimapDirectionIndicator> = emptyList(),
+    val quickCollectTarget: QuickCollectTarget? = null
+)
+
+/**
+ * Pure filtering and circular projection for minimap markers, rim direction indicators,
+ * and nearby quick-collect targeting.
  *
  * Enforces all Luxin safety invariants:
  * - Fail-closed: returns empty unless minimap position AND floor are confirmed.
  * - Space isolation: queries only the space returned by the tracker via [KongyingMarkerStore.markersInRect].
- * - Rim behavior: keeps only markers inside the ring radius, with smooth alpha fade toward the rim.
+ * - Rim behavior: keeps interior markers inside the ring radius, with smooth alpha fade toward the rim.
  */
 object MinimapMarkerFilter {
 
@@ -47,6 +81,27 @@ object MinimapMarkerFilter {
     /** Default cap to keep dense areas legible and rendering fast. */
     const val DEFAULT_MAX_MARKERS = 80
 
+    /** Minimum normalized radius before drawing a rim arrow so fading rim markers stay seamless. */
+    const val INDICATOR_MIN_RATIO = 0.88f
+
+    /** Maximum normalized radius (in multiples of minimap ring radius) for rim direction arrows. */
+    const val INDICATOR_MAX_RADIUS_MULT = 5.0f
+
+    /** Upper cap in Kongying world units for direction queries to keep spatial lookups tiny. */
+    const val MAX_INDICATOR_WORLD_RADIUS = 1500.0
+
+    /** Maximum number of simultaneous direction chevrons drawn around the minimap rim. */
+    const val DEFAULT_MAX_INDICATORS = 3
+
+    /** Normalized radius within which a marker triggers the quick-collect button. */
+    const val QUICK_COLLECT_ENTER_RATIO = 0.28f
+
+    /** Hysteresis exit radius to prevent flickering near the boundary. */
+    const val QUICK_COLLECT_EXIT_RATIO = 0.36f
+
+    /** Minimum advantage a challenger needs to steal lock from the current quick-collect target. */
+    const val QUICK_COLLECT_SWITCH_ADVANTAGE = 0.06f
+
     fun isSurfaceLayerId(layerId: String): Boolean =
         layerId == "surface" || layerId.startsWith("surface_")
 
@@ -56,6 +111,18 @@ object MinimapMarkerFilter {
         if (distanceRatio <= FADE_START_RATIO) return 1f
         val t = ((1f - distanceRatio) / (1f - FADE_START_RATIO)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
+    }
+
+    /** Distance-based opacity for rim direction indicators (`~0.95` near rim to `~0.50` at max range). */
+    fun indicatorAlpha(distanceRatio: Float, layerMatch: MinimapLayerMatch): Float {
+        if (!distanceRatio.isFinite() || distanceRatio > INDICATOR_MAX_RADIUS_MULT) return 0f
+        val t = ((distanceRatio - 1f) / (INDICATOR_MAX_RADIUS_MULT - 1f)).coerceIn(0f, 1f)
+        val base = 0.95f - 0.45f * t
+        return if (layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+            base * GENERIC_UNDERGROUND_ALPHA
+        } else {
+            base
+        }
     }
 
     fun matchLayer(record: LocalMarkerRecord, activeLayerId: String): MinimapLayerMatch? {
@@ -81,29 +148,72 @@ object MinimapMarkerFilter {
         maxMarkers: Int = DEFAULT_MAX_MARKERS,
         queryRect: (space: String, minX: Double, minY: Double, maxX: Double, maxY: Double) -> List<LocalMarkerRecord> =
             KongyingMarkerStore::markersInRect
-    ): List<ProjectedMinimapMarker> {
-        if (!OverlayStateMachine.isMinimapLayerConfirmed(state)) return emptyList()
-        if (state.frameHeight <= 0 || displayShortSide <= 0 || maxMarkers <= 0) return emptyList()
+    ): List<ProjectedMinimapMarker> = projectOverlay(
+        state = state,
+        calibration = calibration,
+        displayShortSide = displayShortSide,
+        allowedItemIds = allowedItemIds,
+        collectedMarkerIds = collectedMarkerIds,
+        hiddenMarkerIds = hiddenMarkerIds,
+        showCollectedDimmed = showCollectedDimmed,
+        includeDirections = false,
+        includeQuickCollect = false,
+        maxMarkers = maxMarkers,
+        queryRect = queryRect
+    ).insideMarkers
 
-        val pos = state.position ?: return emptyList()
-        val activeLayer = state.layer ?: return emptyList()
+    fun projectOverlay(
+        state: LiveTrackingState,
+        calibration: RingCalibration,
+        displayShortSide: Int,
+        allowedItemIds: Set<Long>? = null,
+        collectedMarkerIds: Set<Long> = emptySet(),
+        hiddenMarkerIds: Set<Long> = emptySet(),
+        showCollectedDimmed: Boolean = false,
+        includeDirections: Boolean = true,
+        includeQuickCollect: Boolean = true,
+        skippedQuickCollectIds: Set<Long> = emptySet(),
+        previousQuickCollectId: Long? = null,
+        maxMarkers: Int = DEFAULT_MAX_MARKERS,
+        maxIndicators: Int = DEFAULT_MAX_INDICATORS,
+        queryRect: (space: String, minX: Double, minY: Double, maxX: Double, maxY: Double) -> List<LocalMarkerRecord> =
+            KongyingMarkerStore::markersInRect
+    ): MinimapOverlayProjection {
+        if (!OverlayStateMachine.isMinimapLayerConfirmed(state)) return MinimapOverlayProjection()
+        if (state.frameHeight <= 0 || displayShortSide <= 0 || maxMarkers <= 0) return MinimapOverlayProjection()
+
+        val pos = state.position ?: return MinimapOverlayProjection()
+        val activeLayer = state.layer ?: return MinimapOverlayProjection()
         val displayScale = pos.scale * (displayShortSide.toDouble() / state.frameHeight.toDouble())
-        if (!displayScale.isFinite() || displayScale <= 1e-4) return emptyList()
+        if (!displayScale.isFinite() || displayScale <= 1e-4) return MinimapOverlayProjection()
 
         val radiusPx = calibration.r.toDouble()
         val worldRadius = radiusPx / displayScale
-        if (!worldRadius.isFinite() || worldRadius <= 0.0) return emptyList()
+        if (!worldRadius.isFinite() || worldRadius <= 0.0) return MinimapOverlayProjection()
+
+        val queryRadius = if (includeDirections && maxIndicators > 0) {
+            minOf(worldRadius * INDICATOR_MAX_RADIUS_MULT, MAX_INDICATOR_WORLD_RADIUS)
+        } else {
+            worldRadius
+        }
 
         val candidates = queryRect(
             pos.space,
-            pos.x - worldRadius,
-            pos.y - worldRadius,
-            pos.x + worldRadius,
-            pos.y + worldRadius
+            pos.x - queryRadius,
+            pos.y - queryRadius,
+            pos.x + queryRadius,
+            pos.y + queryRadius
         )
-        if (candidates.isEmpty()) return emptyList()
+        if (candidates.isEmpty()) return MinimapOverlayProjection()
 
-        val projected = ArrayList<ProjectedMinimapMarker>(minOf(candidates.size, maxMarkers))
+        val inside = ArrayList<ProjectedMinimapMarker>(minOf(candidates.size, maxMarkers))
+        val directionCandidates = if (includeDirections && maxIndicators > 0) {
+            ArrayList<MinimapDirectionIndicator>()
+        } else null
+        val proximityCandidates = if (includeQuickCollect) {
+            ArrayList<QuickCollectTarget>(4)
+        } else null
+
         for (record in candidates) {
             if (record.id in hiddenMarkerIds) continue
             val collected = record.id in collectedMarkerIds
@@ -117,35 +227,171 @@ object MinimapMarkerFilter {
             if (!offsetX.isFinite() || !offsetY.isFinite()) continue
 
             val dist = hypot(offsetX.toDouble(), offsetY.toDouble()).toFloat()
-            if (!dist.isFinite() || dist >= calibration.r) continue
+            if (!dist.isFinite()) continue
+            val distanceRatio = (dist / calibration.r).coerceAtLeast(0f)
 
-            val distanceRatio = (dist / calibration.r).coerceIn(0f, 1f)
-            val baseAlpha = edgeFadeAlpha(distanceRatio)
-            var finalAlpha = if (layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
-                baseAlpha * GENERIC_UNDERGROUND_ALPHA
-            } else {
-                baseAlpha
-            }
-            if (collected) {
-                finalAlpha *= COLLECTED_DIM_ALPHA
-            }
-            if (finalAlpha <= 0.02f) continue
+            if (dist < calibration.r) {
+                val baseAlpha = edgeFadeAlpha(distanceRatio)
+                var finalAlpha = if (layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
+                    baseAlpha * GENERIC_UNDERGROUND_ALPHA
+                } else {
+                    baseAlpha
+                }
+                if (collected) {
+                    finalAlpha *= COLLECTED_DIM_ALPHA
+                }
+                if (finalAlpha > 0.02f) {
+                    inside.add(
+                        ProjectedMinimapMarker(
+                            record = record,
+                            offsetX = offsetX,
+                            offsetY = offsetY,
+                            distanceRatio = distanceRatio,
+                            alpha = finalAlpha,
+                            layerMatch = layerMatch,
+                            isCollected = collected
+                        )
+                    )
+                }
 
-            projected.add(
-                ProjectedMinimapMarker(
-                    record = record,
-                    offsetX = offsetX,
-                    offsetY = offsetY,
-                    distanceRatio = distanceRatio,
-                    alpha = finalAlpha,
-                    layerMatch = layerMatch,
-                    isCollected = collected
-                )
-            )
+                if (proximityCandidates != null &&
+                    !collected &&
+                    record.id !in skippedQuickCollectIds &&
+                    distanceRatio <= QUICK_COLLECT_EXIT_RATIO
+                ) {
+                    proximityCandidates.add(
+                        QuickCollectTarget(
+                            record = record,
+                            distanceRatio = distanceRatio,
+                            layerMatch = layerMatch
+                        )
+                    )
+                }
+            }
+
+            if (directionCandidates != null &&
+                !collected &&
+                distanceRatio >= INDICATOR_MIN_RATIO &&
+                distanceRatio <= INDICATOR_MAX_RADIUS_MULT
+            ) {
+                val alpha = indicatorAlpha(distanceRatio, layerMatch)
+                if (alpha > 0.05f) {
+                    directionCandidates.add(
+                        MinimapDirectionIndicator(
+                            record = record,
+                            angleRad = atan2(offsetY, offsetX),
+                            distanceRatio = distanceRatio,
+                            alpha = alpha,
+                            layerMatch = layerMatch,
+                            isPrimaryTarget = false
+                        )
+                    )
+                }
+            }
         }
 
-        if (projected.size <= 1) return projected
-        projected.sortBy { it.distanceRatio }
-        return if (projected.size > maxMarkers) projected.subList(0, maxMarkers).toList() else projected
+        if (inside.size > 1) {
+            inside.sortBy { it.distanceRatio }
+        }
+        val cappedInside = if (inside.size > maxMarkers) inside.subList(0, maxMarkers).toList() else inside
+
+        val cappedDirections = if (directionCandidates != null && directionCandidates.isNotEmpty()) {
+            directionCandidates.sortWith(
+                compareBy<MinimapDirectionIndicator> { it.layerMatch != MinimapLayerMatch.EXACT }
+                    .thenBy { it.distanceRatio }
+            )
+            val limit = minOf(directionCandidates.size, maxIndicators)
+            val selected = ArrayList<MinimapDirectionIndicator>(limit)
+            for (i in 0 until limit) {
+                val item = directionCandidates[i]
+                selected.add(item.copy(isPrimaryTarget = (i == 0)))
+            }
+            selected
+        } else {
+            emptyList()
+        }
+
+        val quickTarget = if (proximityCandidates != null) {
+            selectQuickCollectTarget(
+                candidates = proximityCandidates,
+                previousTargetId = previousQuickCollectId
+            )
+        } else null
+
+        return MinimapOverlayProjection(
+            insideMarkers = cappedInside,
+            directionIndicators = cappedDirections,
+            quickCollectTarget = quickTarget
+        )
+    }
+
+    /**
+     * Picks the best nearby quick-collect target with hysteresis so equidistant markers
+     * and boundary jitter do not cause the floating button to flicker or jump.
+     */
+    fun selectQuickCollectTarget(
+        candidates: List<QuickCollectTarget>,
+        previousTargetId: Long?
+    ): QuickCollectTarget? {
+        if (candidates.isEmpty()) return null
+
+        val bestNew = candidates.minWithOrNull(
+            compareBy<QuickCollectTarget> { it.layerMatch != MinimapLayerMatch.EXACT }
+                .thenBy { it.distanceRatio }
+        )
+
+        val current = previousTargetId?.let { prevId ->
+            candidates.firstOrNull { it.record.id == prevId && it.distanceRatio <= QUICK_COLLECT_EXIT_RATIO }
+        }
+
+        if (current != null) {
+            if (bestNew != null && bestNew.record.id != current.record.id) {
+                val bestEligibleToSteal = bestNew.distanceRatio <= QUICK_COLLECT_ENTER_RATIO
+                val upgradesFloor = current.layerMatch != MinimapLayerMatch.EXACT &&
+                    bestNew.layerMatch == MinimapLayerMatch.EXACT
+                val muchCloserSameTier = bestNew.layerMatch == current.layerMatch &&
+                    bestNew.distanceRatio + QUICK_COLLECT_SWITCH_ADVANTAGE < current.distanceRatio
+                if (bestEligibleToSteal && (upgradesFloor || muchCloserSameTier)) {
+                    return bestNew
+                }
+            }
+            return current
+        }
+
+        return bestNew?.takeIf { it.distanceRatio <= QUICK_COLLECT_ENTER_RATIO }
+    }
+}
+
+/**
+ * Pure screen-coordinate helper for placing the floating quick-collect pill next to the minimap
+ * ring without overlapping the minimap or clipping past display edges.
+ */
+object QuickCollectWindowPositioner {
+
+    fun computePositionPx(
+        calibration: RingCalibration,
+        screenWidth: Int,
+        screenHeight: Int,
+        pillWidthPx: Int,
+        pillHeightPx: Int,
+        gapPx: Int,
+        marginPx: Int
+    ): Pair<Int, Int> {
+        val safeW = screenWidth.coerceAtLeast(pillWidthPx + marginPx * 2)
+        val safeH = screenHeight.coerceAtLeast(pillHeightPx + marginPx * 2)
+        val rightCandidate = (calibration.cx + calibration.r + gapPx).roundToInt()
+        val x = if (rightCandidate + pillWidthPx <= safeW - marginPx) {
+            rightCandidate
+        } else {
+            val leftCandidate = (calibration.cx - calibration.r - gapPx - pillWidthPx).roundToInt()
+            if (leftCandidate >= marginPx) {
+                leftCandidate
+            } else {
+                rightCandidate.coerceIn(marginPx, safeW - pillWidthPx - marginPx)
+            }
+        }
+        val preferredY = (calibration.cy + calibration.r * 0.10f).roundToInt()
+        val y = preferredY.coerceIn(marginPx, safeH - pillHeightPx - marginPx)
+        return x to y
     }
 }

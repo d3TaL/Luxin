@@ -217,4 +217,114 @@ class MinimapMarkerFilterTest {
         assertTrue(withDimmed[1].isCollected)
         assertEquals(MinimapMarkerFilter.COLLECTED_DIM_ALPHA, withDimmed[1].alpha, 0.01f)
     }
+
+    @Test
+    fun `direction indicators prioritize exact floor nearest uncollected markers and cover rim zone`() {
+        // scale=0.75, r=176 -> 1x radius = 234.67 units
+        KongyingMarkerStore.replaceAll(
+            listOf(
+                marker(1, x = 1050.0, y = 2000.0), // inside cleanly (ratio ~0.21) -> NO direction arrow
+                marker(2, x = 1220.0, y = 2000.0), // faded rim (dx=+220u -> +165px, ratio ~0.94 >= 0.88) -> arrow East (0 rad)
+                marker(3, x = 1000.0, y = 1600.0), // outside North (dy=-400u -> -300px, ratio ~1.70) -> arrow North (-pi/2)
+                marker(4, x = 700.0, y = 2000.0, isUnderground = true, levels = listOf("UG_OTHER")), // wrong floor -> excluded
+                marker(5, x = 1000.0, y = 2300.0), // collected South -> excluded even with showCollectedDimmed
+                marker(6, x = 600.0, y = 2000.0), // outside West (ratio ~1.70)
+                marker(7, x = 2000.0, y = 2000.0)  // far East (~4.26x) -> capped beyond top 3
+            )
+        )
+
+        val proj = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            collectedMarkerIds = setOf(5L),
+            showCollectedDimmed = true,
+            includeDirections = true,
+            maxIndicators = 3
+        )
+
+        assertEquals(listOf(2L, 3L, 6L), proj.directionIndicators.map { it.record.id })
+        assertTrue(proj.directionIndicators[0].isPrimaryTarget)
+        assertEquals(0f, proj.directionIndicators[0].angleRad, 0.02f)
+        assertEquals((-kotlin.math.PI / 2.0).toFloat(), proj.directionIndicators[1].angleRad, 0.02f)
+        assertEquals(false, proj.directionIndicators[1].isPrimaryTarget)
+        assertTrue(proj.directionIndicators[0].alpha > proj.directionIndicators[1].alpha)
+    }
+
+    @Test
+    fun `quick collect target obeys proximity hysteresis and skips collected or skipped ids`() {
+        // scale=0.75, r=176 -> 0.20r ~ 47u, 0.30r ~ 70u, 0.32r ~ 75u
+        KongyingMarkerStore.replaceAll(
+            listOf(
+                marker(10, x = 1040.0, y = 2000.0), // +30px / 176 = 0.170 (inside enter <= 0.28)
+                marker(11, x = 1035.0, y = 2000.0), // +26.25px / 176 = 0.149 (closer by 0.021 < 0.06 switch advantage)
+                marker(12, x = 1080.0, y = 2000.0)  // +60px / 176 = 0.341 (outside enter, inside exit)
+            )
+        )
+
+        // Fresh lock picks closest inside ENTER_RATIO (marker 11)
+        val initial = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            previousQuickCollectId = null
+        )
+        assertEquals(11L, initial.quickCollectTarget?.record?.id)
+
+        // With previous lock on 10, slightly closer 11 (< 0.06 advantage) does NOT steal lock
+        val kept = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            previousQuickCollectId = 10L
+        )
+        assertEquals(10L, kept.quickCollectTarget?.record?.id)
+
+        // Skipping 11 picks 10 instead; skipping both leaves none (12 is outside ENTER_RATIO)
+        val skipped = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            skippedQuickCollectIds = setOf(11L),
+            previousQuickCollectId = null
+        )
+        assertEquals(10L, skipped.quickCollectTarget?.record?.id)
+
+        val allSkipped = MinimapMarkerFilter.projectOverlay(
+            state = minimapState(),
+            calibration = defaultRing,
+            displayShortSide = 1440,
+            skippedQuickCollectIds = setOf(10L, 11L),
+            previousQuickCollectId = null
+        )
+        assertEquals(null, allSkipped.quickCollectTarget)
+    }
+
+    @Test
+    fun `quick collect window positioner places beside minimap and flips when near right edge`() {
+        val leftRing = RingCalibration(cx = 400f, cy = 208f, r = 176f)
+        val (rx, ry) = QuickCollectWindowPositioner.computePositionPx(
+            calibration = leftRing,
+            screenWidth = 3120,
+            screenHeight = 1440,
+            pillWidthPx = 600,
+            pillHeightPx = 140,
+            gapPx = 30,
+            marginPx = 36
+        )
+        assertTrue("Expected right of minimap: x=$rx", rx >= (leftRing.cx + leftRing.r).toInt())
+        assertTrue("Expected within screen height: y=$ry", ry in 36..1264)
+
+        val rightRing = RingCalibration(cx = 2900f, cy = 208f, r = 176f)
+        val (lx, _) = QuickCollectWindowPositioner.computePositionPx(
+            calibration = rightRing,
+            screenWidth = 3120,
+            screenHeight = 1440,
+            pillWidthPx = 600,
+            pillHeightPx = 140,
+            gapPx = 30,
+            marginPx = 36
+        )
+        assertTrue("Expected flipped to left of minimap: x=$lx", lx + 600 <= (rightRing.cx - rightRing.r).toInt())
+    }
 }

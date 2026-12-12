@@ -64,6 +64,8 @@ data class OverlayPanelCallbacks(
     val onNavigatePanel: (ActiveOverlayPanel) -> Unit,
     val onToggleTracker: () -> Unit,
     val onToggleMinimapLayer: () -> Unit,
+    val onToggleMinimapDirections: () -> Unit,
+    val onToggleQuickCollect: () -> Unit,
     val onToggleBigMapLayer: () -> Unit,
     val onToggleShowCollected: () -> Unit,
     val onTogglePreset: (Long) -> Unit,
@@ -624,32 +626,21 @@ private fun OverlayFiltersPanel(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(LuxinOverlayColors.CardSurface)
-                    .clickable(onClick = callbacks.onToggleShowCollected)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Собранные приглушённо",
-                    style = LuxinOverlayTypography.Body,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = uiState.preferences.showCollectedDimmed,
-                    onCheckedChange = { callbacks.onToggleShowCollected() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = LuxinOverlayColors.PanelSurfaceSolid,
-                        checkedTrackColor = LuxinOverlayColors.GoldAccent,
-                        uncheckedThumbColor = LuxinOverlayColors.CreamMuted,
-                        uncheckedTrackColor = LuxinOverlayColors.PanelSurfaceSolid
-                    )
-                )
-            }
+            OverlayFilterSwitchRow(
+                label = "Собранные приглушённо",
+                checked = uiState.preferences.showCollectedDimmed,
+                onToggle = callbacks.onToggleShowCollected
+            )
+            OverlayFilterSwitchRow(
+                label = "Направления на миникарте",
+                checked = uiState.preferences.showMinimapDirections,
+                onToggle = callbacks.onToggleMinimapDirections
+            )
+            OverlayFilterSwitchRow(
+                label = "Кнопка сбора при приближении",
+                checked = uiState.preferences.showQuickCollectButton,
+                onToggle = callbacks.onToggleQuickCollect
+            )
 
             HorizontalDivider(color = LuxinOverlayColors.Divider)
 
@@ -918,6 +909,40 @@ private fun OverlayDevHudPanel(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun OverlayFilterSwitchRow(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(LuxinOverlayColors.CardSurface)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = LuxinOverlayTypography.Body,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = LuxinOverlayColors.PanelSurfaceSolid,
+                checkedTrackColor = LuxinOverlayColors.GoldAccent,
+                uncheckedThumbColor = LuxinOverlayColors.CreamMuted,
+                uncheckedTrackColor = LuxinOverlayColors.PanelSurfaceSolid
+            )
+        )
     }
 }
 

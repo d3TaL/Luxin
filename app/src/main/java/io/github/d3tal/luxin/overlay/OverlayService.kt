@@ -56,6 +56,9 @@ class OverlayService : Service() {
     private val devHudFlow = MutableStateFlow(DevHudSnapshot())
     private val visibleBigMapMarkersFlow = MutableStateFlow<List<BigMapMarkerWithLayer>>(emptyList())
     private val selectedMarkerFlow = MutableStateFlow<PickedBigMapMarker?>(null)
+    private val quickCollectTargetFlow = MutableStateFlow<QuickCollectTarget?>(null)
+    private val skippedQuickCollectIds = HashSet<Long>()
+    private val optimisticCollectedIds = HashSet<Long>()
 
     private var shortSide = 1440
     private var temporarilyHiddenForCapture = false
@@ -307,6 +310,12 @@ class OverlayService : Service() {
         onToggleMinimapLayer = {
             OverlayPrefsStore.update(this) { it.copy(showMinimapMarkers = !it.showMinimapMarkers) }
         },
+        onToggleMinimapDirections = {
+            OverlayPrefsStore.update(this) { it.copy(showMinimapDirections = !it.showMinimapDirections) }
+        },
+        onToggleQuickCollect = {
+            OverlayPrefsStore.update(this) { it.copy(showQuickCollectButton = !it.showQuickCollectButton) }
+        },
         onToggleBigMapLayer = {
             OverlayPrefsStore.update(this) { it.copy(showBigMapMarkers = !it.showBigMapMarkers) }
         },
@@ -376,13 +385,7 @@ class OverlayService : Service() {
         },
         onResetTestPin = {
             windows?.bigMapOverlay?.resetTestPin()
-            renderAll(
-                LiveTrackingStatus.state.value,
-                OverlayPrefsStore.state.value,
-                activePanelFlow.value,
-                devHudFlow.value,
-                OverlayDataRepository.snapshot.value
-            )
+            renderCurrentState()
         },
         onToggleLeakTestRing = {
             devHudFlow.value = devHudFlow.value.copy(showLeakTestRing = !devHudFlow.value.showLeakTestRing)
@@ -408,23 +411,45 @@ class OverlayService : Service() {
         }
         val allowedItems = data.activeAllowedItemIds
 
-        // 1. Minimap overlay (markers + calibration/leak guides)
-        val minimapMarkers = if (baseState.shouldShowMinimapMarkers) {
-            MinimapMarkerFilter.filterAndProject(
+        // 1. Minimap overlay (markers + rim directions + target halo + quick-collect + guides)
+        if (!live.enabled) {
+            skippedQuickCollectIds.clear()
+        }
+        optimisticCollectedIds.retainAll { it !in data.collectedMarkerIds }
+        val effectiveCollectedIds = if (optimisticCollectedIds.isEmpty()) {
+            data.collectedMarkerIds
+        } else {
+            data.collectedMarkerIds + optimisticCollectedIds
+        }
+
+        val minimapProjection = if (baseState.shouldShowMinimapMarkers) {
+            MinimapMarkerFilter.projectOverlay(
                 state = live,
                 calibration = calibrationFlow.value,
                 displayShortSide = shortSide,
                 allowedItemIds = allowedItems,
-                collectedMarkerIds = data.collectedMarkerIds,
+                collectedMarkerIds = effectiveCollectedIds,
                 hiddenMarkerIds = data.hiddenMarkerIds,
-                showCollectedDimmed = prefs.showCollectedDimmed
+                showCollectedDimmed = prefs.showCollectedDimmed,
+                includeDirections = prefs.showMinimapDirections,
+                includeQuickCollect = prefs.showQuickCollectButton && baseState.activePanel == ActiveOverlayPanel.NONE,
+                skippedQuickCollectIds = skippedQuickCollectIds,
+                previousQuickCollectId = quickCollectTargetFlow.value?.record?.id
             )
         } else {
-            emptyList()
+            MinimapOverlayProjection()
         }
+        val minimapMarkers = minimapProjection.insideMarkers
+        val quickTarget = minimapProjection.quickCollectTarget
+        quickCollectTargetFlow.value = quickTarget
+
         val mmOverlay = wm.minimapOverlay
         if (mmOverlay != null) {
-            mmOverlay.setMarkers(minimapMarkers)
+            mmOverlay.setMarkers(
+                newMarkers = minimapMarkers,
+                newDirections = minimapProjection.directionIndicators,
+                targetMarkerId = quickTarget?.record?.id
+            )
             mmOverlay.setGuides(
                 calibrationGuide = panel == ActiveOverlayPanel.CALIBRATION,
                 leakTestRing = prefs.developerMode && dev.showLeakTestRing
@@ -434,6 +459,24 @@ class OverlayService : Service() {
             } else {
                 View.INVISIBLE
             }
+        }
+
+        if (!temporarilyHiddenForCapture && quickTarget != null) {
+            wm.attachQuickCollect(calibrationFlow.value) {
+                val activeTarget by quickCollectTargetFlow.collectAsStateWithLifecycle()
+                val snapshot by OverlayDataRepository.snapshot.collectAsStateWithLifecycle()
+                val current = activeTarget
+                if (current != null) {
+                    QuickCollectPill(
+                        target = current,
+                        manualOverrides = snapshot.manualLocalizedNames,
+                        onCollect = { markerId -> handleQuickCollect(markerId) },
+                        onSkip = { markerId -> handleQuickSkip(markerId) }
+                    )
+                }
+            }
+        } else {
+            wm.detachQuickCollect()
         }
 
         // 2. Big-map overlay (markers + developer test grid/points)
@@ -496,6 +539,31 @@ class OverlayService : Service() {
         )
     }
 
+    private fun handleQuickCollect(markerId: Long) {
+        optimisticCollectedIds.add(markerId)
+        quickCollectTargetFlow.value = null
+        scope.launch {
+            OverlayDataRepository.setMarkerCollected(this@OverlayService, markerId, true)
+        }
+        renderCurrentState()
+    }
+
+    private fun handleQuickSkip(markerId: Long) {
+        skippedQuickCollectIds.add(markerId)
+        quickCollectTargetFlow.value = null
+        renderCurrentState()
+    }
+
+    private fun renderCurrentState() {
+        renderAll(
+            LiveTrackingStatus.state.value,
+            OverlayPrefsStore.state.value,
+            activePanelFlow.value,
+            devHudFlow.value,
+            OverlayDataRepository.snapshot.value
+        )
+    }
+
     private fun toggleMenuPanel() {
         activePanelFlow.value = if (activePanelFlow.value == ActiveOverlayPanel.NONE) {
             ActiveOverlayPanel.MENU
@@ -513,13 +581,7 @@ class OverlayService : Service() {
         calibrationFlow.value = next
         MinimapCalibrationStore.save(this, next, shortSide)
         wm.updateMinimapCalibration(next)
-        renderAll(
-            LiveTrackingStatus.state.value,
-            OverlayPrefsStore.state.value,
-            activePanelFlow.value,
-            devHudFlow.value,
-            OverlayDataRepository.snapshot.value
-        )
+        renderCurrentState()
     }
 
     private fun resetCalibration() {
@@ -527,13 +589,7 @@ class OverlayService : Service() {
         val next = MinimapCalibrationStore.reset(this, shortSide)
         calibrationFlow.value = next
         wm.updateMinimapCalibration(next)
-        renderAll(
-            LiveTrackingStatus.state.value,
-            OverlayPrefsStore.state.value,
-            activePanelFlow.value,
-            devHudFlow.value,
-            OverlayDataRepository.snapshot.value
-        )
+        renderCurrentState()
     }
 
     private fun applyTemporaryCaptureVisibility(visible: Boolean) {
@@ -554,6 +610,9 @@ class OverlayService : Service() {
         showTestGrid = false
         temporarilyHiddenForCapture = false
         selectedMarkerFlow.value = null
+        quickCollectTargetFlow.value = null
+        skippedQuickCollectIds.clear()
+        optimisticCollectedIds.clear()
         visibleBigMapMarkersFlow.value = emptyList()
         activePanelFlow.value = ActiveOverlayPanel.NONE
         windows?.detachAll()
