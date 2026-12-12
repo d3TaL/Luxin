@@ -89,6 +89,7 @@ import io.github.d3tal.luxin.tracker.NativeSplitTracker
 import io.github.d3tal.luxin.tracker.ReferencePackStore
 import io.github.d3tal.luxin.tracker.LiveTrackingStatus
 import io.github.d3tal.luxin.tracker.formatTrackingHud
+import io.github.d3tal.luxin.ui.presets.MarkerPicturesSyncCard
 import io.github.d3tal.luxin.ui.presets.PresetEditorCard
 import io.github.d3tal.luxin.ui.theme.LuxinTheme
 import kotlinx.coroutines.launch
@@ -352,6 +353,7 @@ fun CaptureSpikeScreen() {
         }
 
         PresetEditorCard()
+        MarkerPicturesSyncCard()
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
