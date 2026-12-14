@@ -316,6 +316,11 @@ fun MarkerPicturesSyncCard() {
                             if (syncState.failed > 0) " · ошибок: ${syncState.failed}" else "",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        text = "Загрузка идёт в фоне (6 потоков) — приложение можно свернуть, прогресс в шторке уведомлений.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
                     OutlinedButton(
                         onClick = { MarkerPictureSyncManager.cancelSync() },
                         modifier = Modifier.fillMaxWidth()

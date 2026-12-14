@@ -198,8 +198,8 @@ object MarkerPicturePlanner {
  */
 object MarkerPictureSyncManager {
 
-    private const val MAX_CONCURRENCY = 4
-    private const val REQUEST_PACING_MS = 35L
+    private const val MAX_CONCURRENCY = 6
+    private const val REQUEST_PACING_MS = 20L
     private const val RATE_LIMIT_BACKOFF_MS = 2_500L
     private const val MAX_CONSECUTIVE_RATE_LIMITS = 8
 
@@ -239,6 +239,7 @@ object MarkerPictureSyncManager {
             total = total,
             statusText = "Подготовка загрузки ($scopeLabel)..."
         )
+        MarkerPictureSyncService.start(appCtx)
 
         activeJob = scope.launch {
             val processed = AtomicInteger(0)
