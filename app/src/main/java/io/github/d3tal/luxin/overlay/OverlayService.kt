@@ -58,10 +58,11 @@ class OverlayService : Service() {
     private val visibleBigMapMarkersFlow = MutableStateFlow<List<BigMapMarkerWithLayer>>(emptyList())
     private val selectedMarkerFlow = MutableStateFlow<PickedBigMapMarker?>(null)
     private val quickCollectTargetFlow = MutableStateFlow<QuickCollectTarget?>(null)
+    private val nearbyQuickCollectFlow = MutableStateFlow<List<QuickCollectTarget>>(emptyList())
     private val quickCollectHintExpandedFlow = MutableStateFlow(false)
     private val quickCollectExpandLeftFlow = MutableStateFlow(false)
     private val hintZoomPayloadFlow = MutableStateFlow<HintZoomPayload?>(null)
-    private val skippedQuickCollectIds = HashSet<Long>()
+    private var manualQuickCollectId: Long? = null
     private val optimisticCollectedIds = HashSet<Long>()
 
     private var shortSide = 1440
@@ -417,7 +418,7 @@ class OverlayService : Service() {
 
         // 1. Minimap overlay (markers + rim directions + target halo + quick-collect + guides)
         if (!live.enabled) {
-            skippedQuickCollectIds.clear()
+            manualQuickCollectId = null
         }
         optimisticCollectedIds.retainAll { it !in data.collectedMarkerIds }
         val effectiveCollectedIds = if (optimisticCollectedIds.isEmpty()) {
@@ -433,6 +434,7 @@ class OverlayService : Service() {
         if (!canShowQuickCollect) {
             quickCollectHintExpandedFlow.value = false
             hintZoomPayloadFlow.value = null
+            manualQuickCollectId = null
         }
 
         val minimapProjection = if (baseState.shouldShowMinimapMarkers) {
@@ -446,8 +448,8 @@ class OverlayService : Service() {
                 showCollectedDimmed = prefs.showCollectedDimmed,
                 includeDirections = prefs.showMinimapDirections,
                 includeQuickCollect = canShowQuickCollect,
-                skippedQuickCollectIds = skippedQuickCollectIds,
                 previousQuickCollectId = previousQuickTargetId,
+                manualQuickCollectId = manualQuickCollectId,
                 pinQuickCollectTarget = quickCollectHintExpandedFlow.value
             )
         } else {
@@ -455,6 +457,9 @@ class OverlayService : Service() {
         }
         val minimapMarkers = minimapProjection.insideMarkers
         val quickTarget = minimapProjection.quickCollectTarget
+        if (manualQuickCollectId != null && quickTarget?.record?.id != manualQuickCollectId) {
+            manualQuickCollectId = null
+        }
         if (quickTarget == null ||
             quickTarget.record.id != previousQuickTargetId ||
             !MarkerPictureLoader.isValidUrl(quickTarget.record.picture)
@@ -463,6 +468,7 @@ class OverlayService : Service() {
             hintZoomPayloadFlow.value = null
         }
         quickCollectTargetFlow.value = quickTarget
+        nearbyQuickCollectFlow.value = minimapProjection.nearbyQuickCollectCandidates
 
         val mmOverlay = wm.minimapOverlay
         if (mmOverlay != null) {
@@ -488,6 +494,7 @@ class OverlayService : Service() {
                 hintExpanded = quickCollectHintExpandedFlow.value
             ) {
                 val activeTarget by quickCollectTargetFlow.collectAsStateWithLifecycle()
+                val nearby by nearbyQuickCollectFlow.collectAsStateWithLifecycle()
                 val snapshot by OverlayDataRepository.snapshot.collectAsStateWithLifecycle()
                 val hintExpanded by quickCollectHintExpandedFlow.collectAsStateWithLifecycle()
                 val expandToLeft by quickCollectExpandLeftFlow.collectAsStateWithLifecycle()
@@ -495,13 +502,14 @@ class OverlayService : Service() {
                 if (current != null) {
                     QuickCollectPill(
                         target = current,
+                        nearbyCandidates = nearby,
                         manualOverrides = snapshot.manualLocalizedNames,
                         hintExpanded = hintExpanded,
                         expandToLeft = expandToLeft,
                         onToggleHint = ::handleToggleQuickHint,
                         onOpenZoom = ::handleOpenHintZoom,
-                        onCollect = { markerId -> handleQuickCollect(markerId) },
-                        onSkip = { markerId -> handleQuickSkip(markerId) }
+                        onSelectNeighbor = ::handleSelectQuickNeighbor,
+                        onCollect = { markerId -> handleQuickCollect(markerId) }
                     )
                 }
             }
@@ -578,6 +586,19 @@ class OverlayService : Service() {
             }
         }
 
+        // 3. Big-map floating 1-tap toggle button to enter marker selection mode
+        val showBigMapSelectButton = !temporarilyHiddenForCapture &&
+            baseState.canEnterSelectionMode &&
+            baseState.activePanel == ActiveOverlayPanel.NONE &&
+            prefs.showBigMapMarkers
+        if (showBigMapSelectButton) {
+            wm.attachBigMapActionButton {
+                BigMapQuickSelectPill(onClick = ::handleEnterBigMapSelection)
+            }
+        } else {
+            wm.detachBigMapActionButton()
+        }
+
         uiStateFlow.value = baseState.copy(
             minimapMarkerCount = minimapMarkers.size,
             bigMapMarkerCount = bigMapCount,
@@ -604,22 +625,27 @@ class OverlayService : Service() {
         renderCurrentState()
     }
 
+    private fun handleSelectQuickNeighbor(markerId: Long) {
+        manualQuickCollectId = markerId
+        quickCollectHintExpandedFlow.value = false
+        hintZoomPayloadFlow.value = null
+        renderCurrentState()
+    }
+
+    private fun handleEnterBigMapSelection() {
+        selectedMarkerFlow.value = null
+        activePanelFlow.value = ActiveOverlayPanel.SELECTION
+    }
+
     private fun handleQuickCollect(markerId: Long) {
         optimisticCollectedIds.add(markerId)
+        if (manualQuickCollectId == markerId) manualQuickCollectId = null
         quickCollectHintExpandedFlow.value = false
         hintZoomPayloadFlow.value = null
         quickCollectTargetFlow.value = null
         scope.launch {
             OverlayDataRepository.setMarkerCollected(this@OverlayService, markerId, true)
         }
-        renderCurrentState()
-    }
-
-    private fun handleQuickSkip(markerId: Long) {
-        skippedQuickCollectIds.add(markerId)
-        quickCollectHintExpandedFlow.value = false
-        hintZoomPayloadFlow.value = null
-        quickCollectTargetFlow.value = null
         renderCurrentState()
     }
 
@@ -680,10 +706,11 @@ class OverlayService : Service() {
         temporarilyHiddenForCapture = false
         selectedMarkerFlow.value = null
         quickCollectTargetFlow.value = null
+        nearbyQuickCollectFlow.value = emptyList()
         quickCollectHintExpandedFlow.value = false
         quickCollectExpandLeftFlow.value = false
         hintZoomPayloadFlow.value = null
-        skippedQuickCollectIds.clear()
+        manualQuickCollectId = null
         optimisticCollectedIds.clear()
         visibleBigMapMarkersFlow.value = emptyList()
         activePanelFlow.value = ActiveOverlayPanel.NONE

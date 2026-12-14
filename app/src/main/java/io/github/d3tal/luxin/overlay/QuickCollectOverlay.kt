@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QuestionMark
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -61,20 +62,23 @@ data class HintZoomPayload(
 )
 
 /**
- * Compact Genshin-styled floating quick-collect pill shown beside the minimap when the player
- * approaches an uncollected marker, with an optional `?` button that expands a screenshot hint
- * preview to the right (or left when anchored near the right display edge).
+ * Compact Genshin-styled floating quick-collect pill shown beside the minimap for the nearest
+ * uncollected marker, with:
+ * - Compact single-line footprint (~128–212 × 40 dp)
+ * - Optional `?` button expanding a 220×124 dp screenshot preview to the right (or left near right edge)
+ * - Compact neighbor switcher strip below when 2+ uncollected markers are within reach
  */
 @Composable
 fun QuickCollectPill(
     target: QuickCollectTarget,
+    nearbyCandidates: List<QuickCollectTarget>,
     manualOverrides: Map<Pair<String, Long>, String>,
     hintExpanded: Boolean,
     expandToLeft: Boolean,
     onToggleHint: () -> Unit,
     onOpenZoom: (pictureUrl: String, title: String) -> Unit,
-    onCollect: (markerId: Long) -> Unit,
-    onSkip: (markerId: Long) -> Unit
+    onSelectNeighbor: (markerId: Long) -> Unit,
+    onCollect: (markerId: Long) -> Unit
 ) {
     val context = LocalContext.current
     val record = target.record
@@ -99,12 +103,7 @@ fun QuickCollectPill(
         MapIconRepository.getCachedBitmapForIconId(context, record.iconId) { iconTick++ }
     }
 
-    val pillShape = RoundedCornerShape(24.dp)
-    val subtitle = if (target.layerMatch == MinimapLayerMatch.GENERIC_UNDERGROUND) {
-        "Собрать · подз."
-    } else {
-        "Собрать · рядом"
-    }
+    val pillShape = RoundedCornerShape(20.dp)
 
     Row(
         verticalAlignment = Alignment.Top,
@@ -117,42 +116,45 @@ fun QuickCollectPill(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .widthIn(min = 156.dp, max = 276.dp)
-                .clip(pillShape)
-                .background(LuxinOverlayColors.PanelSurface)
-                .border(1.dp, LuxinOverlayColors.GoldAccent, pillShape),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            horizontalAlignment = if (expandToLeft) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Leading + title clickable to collect
             Row(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .heightIn(min = 48.dp)
-                    .clickable { onCollect(record.id) }
-                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .height(40.dp)
+                    .widthIn(min = 128.dp, max = 212.dp)
+                    .clip(pillShape)
+                    .background(LuxinOverlayColors.PanelSurface)
+                    .border(1.dp, LuxinOverlayColors.GoldAccent, pillShape),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (iconBitmap != null && !iconBitmap.isRecycled) {
-                    Image(
-                        bitmap = iconBitmap.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier.size(26.dp)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(LuxinOverlayColors.CardSurface)
-                            .border(1.dp, LuxinOverlayColors.GoldAccent, CircleShape)
-                    )
-                }
+                // Leading icon + single-line name clickable to collect
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxHeight()
+                        .clickable { onCollect(record.id) }
+                        .padding(start = 8.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (iconBitmap != null && !iconBitmap.isRecycled) {
+                        Image(
+                            bitmap = iconBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(LuxinOverlayColors.CardSurface)
+                                .border(1.dp, LuxinOverlayColors.GoldAccent, CircleShape)
+                        )
+                    }
 
-                Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
                         text = displayName,
                         style = LuxinOverlayTypography.Body.copy(
@@ -162,79 +164,83 @@ fun QuickCollectPill(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = subtitle,
-                        style = LuxinOverlayTypography.Caption.copy(color = LuxinOverlayColors.GoldAccent),
-                        maxLines = 1
-                    )
                 }
-            }
 
-            // Optional `?` hint toggle button (only when the marker has a screenshot URL)
-            if (hasPicture) {
-                val hintBg = if (hintExpanded) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CardSurface
-                val hintBorder = if (hintExpanded) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder
-                val hintTint = if (hintExpanded) LuxinOverlayColors.PanelSurfaceSolid else LuxinOverlayColors.CreamText
+                // Optional `?` hint toggle button (only when the marker has a screenshot URL)
+                if (hasPicture) {
+                    val hintBg = if (hintExpanded) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CardSurface
+                    val hintBorder = if (hintExpanded) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder
+                    val hintTint = if (hintExpanded) LuxinOverlayColors.PanelSurfaceSolid else LuxinOverlayColors.CreamText
+                    Box(
+                        modifier = Modifier
+                            .size(width = 34.dp, height = 40.dp)
+                            .clickable(onClick = onToggleHint),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(hintBg)
+                                .border(1.dp, hintBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QuestionMark,
+                                contentDescription = if (hintExpanded) "Скрыть подсказку" else "Показать подсказку",
+                                tint = hintTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Collect checkmark button
                 Box(
                     modifier = Modifier
-                        .size(width = 38.dp, height = 48.dp)
-                        .clickable(onClick = onToggleHint),
+                        .size(width = 36.dp, height = 40.dp)
+                        .clickable { onCollect(record.id) }
+                        .padding(end = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
-                            .background(hintBg)
-                            .border(1.dp, hintBorder, CircleShape),
+                            .background(LuxinOverlayColors.GoldAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.QuestionMark,
-                            contentDescription = if (hintExpanded) "Скрыть подсказку" else "Показать подсказку",
-                            tint = hintTint,
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Собрать метку",
+                            tint = LuxinOverlayColors.PanelSurfaceSolid,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
 
-            // Collect checkmark button
-            Box(
-                modifier = Modifier
-                    .size(width = 40.dp, height = 48.dp)
-                    .clickable { onCollect(record.id) },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
+            // Compact neighbor switcher strip when 2+ markers are close together
+            if (nearbyCandidates.size > 1) {
+                val stripShape = RoundedCornerShape(16.dp)
+                Row(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(LuxinOverlayColors.GoldAccent),
-                    contentAlignment = Alignment.Center
+                        .clip(stripShape)
+                        .background(LuxinOverlayColors.PanelSurface)
+                        .border(1.dp, LuxinOverlayColors.GoldBorderSoft, stripShape)
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Собрать метку",
-                        tint = LuxinOverlayColors.PanelSurfaceSolid,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    for (candidate in nearbyCandidates) {
+                        val isSelected = candidate.record.id == record.id
+                        NeighborMarkerChip(
+                            iconId = candidate.record.iconId,
+                            selected = isSelected,
+                            onClick = { onSelectNeighbor(candidate.record.id) }
+                        )
+                    }
                 }
-            }
-
-            // Skip for current session
-            Box(
-                modifier = Modifier
-                    .size(width = 38.dp, height = 48.dp)
-                    .clickable { onSkip(record.id) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Пропустить",
-                    tint = LuxinOverlayColors.CreamMuted,
-                    modifier = Modifier.size(16.dp)
-                )
             }
         }
 
@@ -244,6 +250,83 @@ fun QuickCollectPill(
                 onClick = { onOpenZoom(record.picture, displayName) }
             )
         }
+    }
+}
+
+@Composable
+private fun NeighborMarkerChip(
+    iconId: Long,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    val bmp = remember(iconId, tick) {
+        MapIconRepository.getCachedBitmapForIconId(context, iconId) { tick++ }
+    }
+    val borderColor = if (selected) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
+    val bgColor = if (selected) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
+
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(width = if (selected) 1.5.dp else 1.dp, color = borderColor, shape = CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null && !bmp.isRecycled) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CreamMuted)
+            )
+        }
+    }
+}
+
+/**
+ * Compact floating top-center pill on the Big Map enabling marker selection mode in one tap
+ * without opening the overlay menu. Does not block map panning/zooming outside its small bounds.
+ */
+@Composable
+fun BigMapQuickSelectPill(
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(LuxinOverlayColors.PanelSurface)
+            .border(1.dp, LuxinOverlayColors.GoldBorder, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.TouchApp,
+            contentDescription = null,
+            tint = LuxinOverlayColors.GoldAccent,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "Выбор меток",
+            style = LuxinOverlayTypography.Body.copy(
+                color = LuxinOverlayColors.CreamText,
+                fontWeight = FontWeight.Medium
+            ),
+            maxLines = 1
+        )
     }
 }
 

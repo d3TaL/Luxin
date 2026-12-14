@@ -55,7 +55,8 @@ data class QuickCollectTarget(
 data class MinimapOverlayProjection(
     val insideMarkers: List<ProjectedMinimapMarker> = emptyList(),
     val directionIndicators: List<MinimapDirectionIndicator> = emptyList(),
-    val quickCollectTarget: QuickCollectTarget? = null
+    val quickCollectTarget: QuickCollectTarget? = null,
+    val nearbyQuickCollectCandidates: List<QuickCollectTarget> = emptyList()
 )
 
 /**
@@ -96,11 +97,17 @@ object MinimapMarkerFilter {
     /** Normalized radius within which a marker triggers the quick-collect button. */
     const val QUICK_COLLECT_ENTER_RATIO = 0.28f
 
-    /** Hysteresis exit radius to prevent flickering near the boundary. */
-    const val QUICK_COLLECT_EXIT_RATIO = 0.36f
+    /** Hysteresis exit radius for an explicitly selected neighbor or boundary jitter. */
+    const val QUICK_COLLECT_EXIT_RATIO = 0.34f
 
-    /** Minimum advantage a challenger needs to steal lock from the current quick-collect target. */
-    const val QUICK_COLLECT_SWITCH_ADVANTAGE = 0.06f
+    /**
+     * Tiny tie-breaker advantage (in normalized ring radius) so genuinely equidistant markers do not
+     * flicker frame-to-frame, while walking closer to a neighbor switches immediately.
+     */
+    const val QUICK_COLLECT_SWITCH_ADVANTAGE = 0.015f
+
+    /** Maximum number of neighboring markers offered in the quick-collect switcher strip. */
+    const val MAX_NEARBY_QUICK_COLLECT = 5
 
     /**
      * Exit radius while the hint preview is open: the target stays pinned anywhere inside the
@@ -180,6 +187,7 @@ object MinimapMarkerFilter {
         includeQuickCollect: Boolean = true,
         skippedQuickCollectIds: Set<Long> = emptySet(),
         previousQuickCollectId: Long? = null,
+        manualQuickCollectId: Long? = null,
         pinQuickCollectTarget: Boolean = false,
         maxMarkers: Int = DEFAULT_MAX_MARKERS,
         maxIndicators: Int = DEFAULT_MAX_INDICATORS,
@@ -327,25 +335,53 @@ object MinimapMarkerFilter {
             selectQuickCollectTarget(
                 candidates = proximityCandidates,
                 previousTargetId = previousQuickCollectId,
+                manualSelectedId = manualQuickCollectId,
                 exitRatio = quickExitRatio,
                 allowSteal = !pinQuickCollectTarget
             )
         } else null
 
+        val nearbyCandidates = if (proximityCandidates != null && proximityCandidates.isNotEmpty()) {
+            val sorted = proximityCandidates
+                .filter { it.distanceRatio <= QUICK_COLLECT_ENTER_RATIO || it.record.id == quickTarget?.record?.id }
+                .sortedWith(
+                    compareBy<QuickCollectTarget> { it.layerMatch != MinimapLayerMatch.EXACT }
+                        .thenBy { it.distanceRatio }
+                )
+            val capped = if (sorted.size > MAX_NEARBY_QUICK_COLLECT) {
+                sorted.subList(0, MAX_NEARBY_QUICK_COLLECT).toMutableList()
+            } else {
+                sorted.toMutableList()
+            }
+            if (quickTarget != null && capped.none { it.record.id == quickTarget.record.id }) {
+                if (capped.size >= MAX_NEARBY_QUICK_COLLECT) capped[capped.lastIndex] = quickTarget
+                else capped.add(quickTarget)
+            }
+            capped
+        } else {
+            emptyList()
+        }
+
         return MinimapOverlayProjection(
             insideMarkers = cappedInside,
             directionIndicators = cappedDirections,
-            quickCollectTarget = quickTarget
+            quickCollectTarget = quickTarget,
+            nearbyQuickCollectCandidates = nearbyCandidates
         )
     }
 
     /**
-     * Picks the best nearby quick-collect target with hysteresis so equidistant markers
-     * and boundary jitter do not cause the floating button to flicker or jump.
+     * Picks the active nearby quick-collect marker:
+     * - If [pinQuickCollectTarget] is active (`allowSteal = false`), keeps [previousTargetId] up to [exitRatio].
+     * - If the user explicitly tapped a neighbor ([manualSelectedId]), keeps that neighbor while within [exitRatio].
+     * - Otherwise always tracks the closest eligible marker within [QUICK_COLLECT_ENTER_RATIO] (preferring
+     *   [MinimapLayerMatch.EXACT] floor), using only a tiny tie-breaker ([QUICK_COLLECT_SWITCH_ADVANTAGE])
+     *   so movement naturally switches to the nearest marker without sticking to an older one.
      */
     fun selectQuickCollectTarget(
         candidates: List<QuickCollectTarget>,
         previousTargetId: Long?,
+        manualSelectedId: Long? = null,
         exitRatio: Float = QUICK_COLLECT_EXIT_RATIO,
         allowSteal: Boolean = true
     ): QuickCollectTarget? {
@@ -356,20 +392,30 @@ object MinimapMarkerFilter {
                 .thenBy { it.distanceRatio }
         )
 
-        val current = previousTargetId?.let { prevId ->
-            candidates.firstOrNull { it.record.id == prevId && it.distanceRatio <= exitRatio }
+        // 1. Pinned hint preview keeps current target until it leaves the minimap ring.
+        if (!allowSteal && previousTargetId != null) {
+            candidates.firstOrNull { it.record.id == previousTargetId && it.distanceRatio <= exitRatio }
+                ?.let { return it }
         }
 
-        if (current != null) {
-            if (allowSteal && bestNew != null && bestNew.record.id != current.record.id) {
-                val bestEligibleToSteal = bestNew.distanceRatio <= QUICK_COLLECT_ENTER_RATIO
-                val upgradesFloor = current.layerMatch != MinimapLayerMatch.EXACT &&
-                    bestNew.layerMatch == MinimapLayerMatch.EXACT
-                val muchCloserSameTier = bestNew.layerMatch == current.layerMatch &&
-                    bestNew.distanceRatio + QUICK_COLLECT_SWITCH_ADVANTAGE < current.distanceRatio
-                if (bestEligibleToSteal && (upgradesFloor || muchCloserSameTier)) {
-                    return bestNew
-                }
+        // 2. Explicit neighbor tap keeps that marker while it remains in proximity.
+        if (manualSelectedId != null) {
+            candidates.firstOrNull { it.record.id == manualSelectedId && it.distanceRatio <= exitRatio }
+                ?.let { return it }
+        }
+
+        // 3. Default dynamic nearest tracking: always follow the closest marker in enter radius.
+        val current = previousTargetId?.let { prevId ->
+            candidates.firstOrNull { it.record.id == prevId && it.distanceRatio <= QUICK_COLLECT_ENTER_RATIO }
+        }
+        if (current != null && bestNew != null && bestNew.record.id != current.record.id) {
+            val bestInEnter = bestNew.distanceRatio <= QUICK_COLLECT_ENTER_RATIO
+            val upgradesFloor = current.layerMatch != MinimapLayerMatch.EXACT &&
+                bestNew.layerMatch == MinimapLayerMatch.EXACT
+            val closerSameTier = bestNew.layerMatch == current.layerMatch &&
+                bestNew.distanceRatio + QUICK_COLLECT_SWITCH_ADVANTAGE < current.distanceRatio
+            if (bestInEnter && (upgradesFloor || closerSameTier)) {
+                return bestNew
             }
             return current
         }

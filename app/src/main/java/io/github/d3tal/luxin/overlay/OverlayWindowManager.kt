@@ -54,6 +54,9 @@ class OverlayWindowManager(private val context: Context) {
     private var hintZoomView: ComposeView? = null
     private var hintZoomLifecycle: OverlayComposeLifecycleOwner? = null
 
+    private var bigMapActionView: ComposeView? = null
+    private var bigMapActionLifecycle: OverlayComposeLifecycleOwner? = null
+
     val isAttached: Boolean
         get() = passiveContainer != null
 
@@ -372,17 +375,68 @@ class OverlayWindowManager(private val context: Context) {
         hintZoomLifecycle = null
     }
 
+    fun attachBigMapActionButton(content: @Composable () -> Unit) {
+        if (bigMapActionView != null) return
+        val bLifecycle = OverlayComposeLifecycleOwner()
+        val view = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LuxinOverlayTheme {
+                    content()
+                }
+            }
+        }
+        bLifecycle.attachTo(view)
+        bLifecycle.start()
+
+        val topMarginPx = (12f * context.resources.displayMetrics.density).roundToInt()
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            x = 0
+            y = topMarginPx
+        }
+
+        bigMapActionView = view
+        bigMapActionLifecycle = bLifecycle
+        try {
+            wm.addView(view, params)
+        } catch (e: Exception) {
+            detachBigMapActionButton()
+            throw e
+        }
+    }
+
+    fun detachBigMapActionButton() {
+        bigMapActionView?.let { safeRemoveView(it) }
+        bigMapActionLifecycle?.destroy()
+        bigMapActionView = null
+        bigMapActionLifecycle = null
+    }
+
     fun setMinimapTemporaryVisibility(visible: Boolean) {
         val view = minimapOverlay ?: return
         view.visibility = if (visible && view.hasVisibleContent) View.VISIBLE else View.INVISIBLE
         if (!visible) {
             detachQuickCollect()
             detachHintZoom()
+            detachBigMapActionButton()
         }
     }
 
     fun detachAll() {
         detachPanel()
+        detachBigMapActionButton()
         detachHintZoom()
         detachQuickCollect()
         edgeHandleView?.let { safeRemoveView(it) }
@@ -434,8 +488,8 @@ class OverlayWindowManager(private val context: Context) {
     ): QuickCollectWindowPlacement {
         val (w, h) = displayBounds()
         val density = context.resources.displayMetrics.density
-        val widthDp = if (hintExpanded) 504f else 276f
-        val heightDp = if (hintExpanded) 128f else 52f
+        val widthDp = if (hintExpanded) 440f else 212f
+        val heightDp = if (hintExpanded) 128f else 78f
         return QuickCollectWindowPositioner.computePlacementPx(
             calibration = calibration,
             screenWidth = w,

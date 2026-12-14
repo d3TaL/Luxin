@@ -252,17 +252,17 @@ class MinimapMarkerFilterTest {
     }
 
     @Test
-    fun `quick collect target obeys proximity hysteresis and skips collected or skipped ids`() {
-        // scale=0.75, r=176 -> 0.20r ~ 47u, 0.30r ~ 70u, 0.32r ~ 75u
+    fun `quick collect dynamically switches to nearest marker, lists neighbors and respects manual neighbor selection`() {
+        // scale=0.75, r=176
         KongyingMarkerStore.replaceAll(
             listOf(
-                marker(10, x = 1040.0, y = 2000.0), // +30px / 176 = 0.170 (inside enter <= 0.28)
-                marker(11, x = 1035.0, y = 2000.0), // +26.25px / 176 = 0.149 (closer by 0.021 < 0.06 switch advantage)
-                marker(12, x = 1080.0, y = 2000.0)  // +60px / 176 = 0.341 (outside enter, inside exit)
+                marker(10, x = 1045.0, y = 2000.0), // +33.75px / 176 = 0.192R
+                marker(11, x = 1030.0, y = 2000.0), // +22.50px / 176 = 0.128R (clearly closer by 0.064R)
+                marker(12, x = 1080.0, y = 2000.0)  // +60.00px / 176 = 0.341R (outside enter)
             )
         )
 
-        // Fresh lock picks closest inside ENTER_RATIO (marker 11)
+        // Fresh lock picks closest inside ENTER_RATIO (marker 11) and lists both nearby neighbors
         val initial = MinimapMarkerFilter.projectOverlay(
             state = minimapState(),
             calibration = defaultRing,
@@ -270,34 +270,37 @@ class MinimapMarkerFilterTest {
             previousQuickCollectId = null
         )
         assertEquals(11L, initial.quickCollectTarget?.record?.id)
+        assertEquals(listOf(11L, 10L), initial.nearbyQuickCollectCandidates.map { it.record.id })
 
-        // With previous lock on 10, slightly closer 11 (< 0.06 advantage) does NOT steal lock
-        val kept = MinimapMarkerFilter.projectOverlay(
+        // Dynamic nearest switching: even if previous target was 10, walking closer to 11 switches immediately!
+        val switched = MinimapMarkerFilter.projectOverlay(
             state = minimapState(),
             calibration = defaultRing,
             displayShortSide = 1440,
             previousQuickCollectId = 10L
         )
-        assertEquals(10L, kept.quickCollectTarget?.record?.id)
+        assertEquals(11L, switched.quickCollectTarget?.record?.id)
 
-        // Skipping 11 picks 10 instead; skipping both leaves none (12 is outside ENTER_RATIO)
-        val skipped = MinimapMarkerFilter.projectOverlay(
+        // Explicit manual neighbor pick keeps marker 10 selected even while 11 is closer
+        val manual = MinimapMarkerFilter.projectOverlay(
             state = minimapState(),
             calibration = defaultRing,
             displayShortSide = 1440,
-            skippedQuickCollectIds = setOf(11L),
-            previousQuickCollectId = null
+            previousQuickCollectId = 11L,
+            manualQuickCollectId = 10L
         )
-        assertEquals(10L, skipped.quickCollectTarget?.record?.id)
+        assertEquals(10L, manual.quickCollectTarget?.record?.id)
 
-        val allSkipped = MinimapMarkerFilter.projectOverlay(
+        // Once both 10 and 11 are collected, 12 (outside ENTER_RATIO) does not trigger popup
+        val afterCollect = MinimapMarkerFilter.projectOverlay(
             state = minimapState(),
             calibration = defaultRing,
             displayShortSide = 1440,
-            skippedQuickCollectIds = setOf(10L, 11L),
+            collectedMarkerIds = setOf(10L, 11L),
             previousQuickCollectId = null
         )
-        assertEquals(null, allSkipped.quickCollectTarget)
+        assertEquals(null, afterCollect.quickCollectTarget)
+        assertTrue(afterCollect.nearbyQuickCollectCandidates.isEmpty())
     }
 
     @Test
