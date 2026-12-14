@@ -488,8 +488,8 @@ class OverlayWindowManager(private val context: Context) {
     ): QuickCollectWindowPlacement {
         val (w, h) = displayBounds()
         val density = context.resources.displayMetrics.density
-        val widthDp = if (hintExpanded) 440f else 212f
-        val heightDp = if (hintExpanded) 128f else 78f
+        val widthDp = if (hintExpanded) 224f else 120f
+        val heightDp = if (hintExpanded) 208f else 78f
         return QuickCollectWindowPositioner.computePlacementPx(
             calibration = calibration,
             screenWidth = w,

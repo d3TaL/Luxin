@@ -155,6 +155,10 @@ object OverlayDataRepository {
         }
     }
 
+    suspend fun clearAllHiddenMarkers(context: Context) = withContext(Dispatchers.IO) {
+        requireDb(context).hiddenMarkerDao().replaceAll(MarkerSources.KONGYING, emptyList())
+    }
+
     suspend fun togglePresetEnabled(context: Context, presetId: Long) = withContext(Dispatchers.IO) {
         val current = _snapshot.value.presets.firstOrNull { it.id == presetId } ?: return@withContext
         requireDb(context).filterPresetDao().setPresetEnabled(presetId, !current.enabled)

@@ -65,9 +65,13 @@ class MapIconCatalogTest {
         assertEquals("o403", catalog.resolveKey(315L)) // Dendroculus
         assertEquals("o508", catalog.resolveKey(625L)) // Hydroculus
         assertEquals("o626", catalog.resolveKey(814L)) // Pyroculus
+        assertEquals("o694", catalog.resolveKey(1167L)) // Lunoculus
+        assertEquals("o833", catalog.resolveKey(153L)) // Cryoculus
 
         assertEquals("Anemoculus", catalog.nameForIconId(4L))
         assertEquals("Common Chest", catalog.nameForIconId(6L))
+        assertEquals("Cryoculus", catalog.nameForIconId(153L))
+        assertEquals("Lunoculus", catalog.nameForIconId(1167L))
         assertNotNull(catalog.nameForKey(catalog.defaultKey))
     }
 

@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -249,10 +248,6 @@ fun OverlaySelectionHost(
                 manualOverrides = dataSnapshot.manualLocalizedNames,
                 onToggleCollected = {
                     onToggleCollected(activeSelection.marker.record.id, !isCollected)
-                },
-                onHideForever = {
-                    onHideMarker(activeSelection.marker.record.id)
-                    onSelectMarker(null)
                 }
             )
         }
@@ -265,8 +260,7 @@ private fun MarkerDetailCard(
     picked: PickedBigMapMarker,
     isCollected: Boolean,
     manualOverrides: Map<Pair<String, Long>, String>,
-    onToggleCollected: () -> Unit,
-    onHideForever: () -> Unit
+    onToggleCollected: () -> Unit
 ) {
     val context = LocalContext.current
     val record = picked.marker.record
@@ -360,16 +354,6 @@ private fun MarkerDetailCard(
                     )
                 }
             }
-            Spacer(Modifier.width(6.dp))
-
-            // Small icon button: Eye (hide permanently)
-            MarkerCardIconAction(
-                icon = Icons.Default.VisibilityOff,
-                contentDescription = "Скрыть навсегда",
-                active = false,
-                activeColor = LuxinOverlayColors.GoldAccent,
-                onClick = onHideForever
-            )
             Spacer(Modifier.width(6.dp))
 
             // Small icon button: Checkmark (collected)

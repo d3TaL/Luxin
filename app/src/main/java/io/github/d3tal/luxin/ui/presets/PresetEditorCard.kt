@@ -170,6 +170,18 @@ fun PresetEditorCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
             )
+            if (dataSnapshot.hiddenMarkerIds.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            OverlayDataRepository.clearAllHiddenMarkers(context)
+                            Toast.makeText(context, "Скрытые метки возвращены на карту", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Вернуть скрытые метки (${dataSnapshot.hiddenMarkerIds.size})")
+                }
+            }
 
             if (dataSnapshot.presets.isEmpty()) {
                 Text(
