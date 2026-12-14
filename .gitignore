@@ -27,6 +27,10 @@ app/.cxx/
 tracker/build*/
 *.apk
 *.aar
+*.jks
+*.keystore
+*.p12
+keystore/
 local.properties
 .idea/
 *.iml

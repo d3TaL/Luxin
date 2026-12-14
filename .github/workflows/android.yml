@@ -70,8 +70,36 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Decode unified signing keystore
+        env:
+          LUXIN_KEYSTORE_BASE64: ${{ secrets.LUXIN_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$LUXIN_KEYSTORE_BASE64" ]; then
+            printf '%s' "$LUXIN_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/luxin-signing.jks"
+            echo "LUXIN_KEYSTORE_PATH=${RUNNER_TEMP}/luxin-signing.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Test and Build Debug APK
+        env:
+          LUXIN_KEYSTORE_PASSWORD: ${{ secrets.LUXIN_KEYSTORE_PASSWORD }}
+          LUXIN_KEY_ALIAS: ${{ secrets.LUXIN_KEY_ALIAS }}
+          LUXIN_KEY_PASSWORD: ${{ secrets.LUXIN_KEY_PASSWORD }}
+          LUXIN_VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest --stacktrace
+
+      - name: Verify APK signing certificate
+        run: |
+          if [ -n "${LUXIN_KEYSTORE_PATH:-}" ]; then
+            CERT_INFO="$(keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk)"
+            echo "$CERT_INFO" | grep -E "Owner:|Valid from:|SHA256:"
+            echo "$CERT_INFO" | grep -q "CN=Luxin"
+          else
+            echo "Unified signing secret not set; built with ephemeral debug keystore."
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/luxin-signing.jks"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

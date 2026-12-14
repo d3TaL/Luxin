@@ -6,6 +6,17 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val luxinKeystorePath = System.getenv("LUXIN_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val luxinKeystorePassword = System.getenv("LUXIN_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val luxinKeyAlias = System.getenv("LUXIN_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val luxinKeyPassword = System.getenv("LUXIN_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasUnifiedSigning = luxinKeystorePath != null &&
+    file(luxinKeystorePath).isFile &&
+    luxinKeystorePassword != null &&
+    luxinKeyAlias != null &&
+    luxinKeyPassword != null
+val luxinVersionCode = System.getenv("LUXIN_VERSION_CODE")?.toIntOrNull()?.takeIf { it >= 2 } ?: 2
+
 android {
     namespace = "io.github.d3tal.luxin"
     compileSdk = 35
@@ -14,7 +25,7 @@ android {
         applicationId = "io.github.d3tal.luxin"
         minSdk = 34
         targetSdk = 35
-        versionCode = 2
+        versionCode = luxinVersionCode
         versionName = "0.2.0-tracker"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -41,8 +52,30 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasUnifiedSigning) {
+            create("luxin") {
+                storeFile = file(luxinKeystorePath!!)
+                storePassword = luxinKeystorePassword
+                keyAlias = luxinKeyAlias
+                keyPassword = luxinKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasUnifiedSigning) {
+                signingConfig = signingConfigs.getByName("luxin")
+            }
+        }
         release {
+            if (hasUnifiedSigning) {
+                signingConfig = signingConfigs.getByName("luxin")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
