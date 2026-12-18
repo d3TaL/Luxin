@@ -315,9 +315,10 @@ fun MarkerPicturesSyncCard() {
                         fraction = syncState.progressFraction,
                         height = 6
                     )
-                    if (syncState.retryPass > 0 && !syncState.statusText.isNullOrBlank()) {
+                    val retryStatus = syncState.statusText
+                    if (syncState.retryPass > 0 && !retryStatus.isNullOrBlank()) {
                         Text(
-                            text = syncState.statusText,
+                            text = retryStatus,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary
