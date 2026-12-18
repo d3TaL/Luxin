@@ -54,6 +54,16 @@ object ProgressStatsCalculator {
         fun toPair() = CountPair(collected, total)
     }
 
+    private class RegionItemGroup(
+        var itemId: Long,
+        val name: String,
+        var iconId: Long
+    ) {
+        var collected: Int = 0
+        var total: Int = 0
+        var lastStamp: Int = 0
+    }
+
     fun compute(
         markers: List<LocalMarkerRecord>,
         areas: List<KongyingArea>,
@@ -106,7 +116,22 @@ object ProgressStatsCalculator {
 
         val itemCounters = HashMap<Long, MutableCount>(items.size.coerceAtLeast(64))
         val regionCounters = HashMap<Long, MutableCount>(16)
-        val regionItemCounters = HashMap<Long, HashMap<Long, MutableCount>>(16)
+        val regionItemGroups = HashMap<Long, HashMap<String, RegionItemGroup>>(16)
+        val resolvedNameCache = HashMap<Long, String>(items.size.coerceAtLeast(64))
+        val resolvedGroupKeyCache = HashMap<Long, String>(items.size.coerceAtLeast(64))
+
+        fun resolvedNameOf(itemId: Long): String = resolvedNameCache.getOrPut(itemId) {
+            val item = itemById[itemId]
+            if (item != null) {
+                LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
+            } else {
+                "Предмет #$itemId"
+            }
+        }
+
+        fun resolvedGroupKeyOf(itemId: Long): String = resolvedGroupKeyCache.getOrPut(itemId) {
+            resolvedNameOf(itemId).trim().lowercase()
+        }
 
         var totalVisible = 0
         var totalCollectedVisible = 0
@@ -122,7 +147,7 @@ object ProgressStatsCalculator {
             rc.total++
             if (isCollected) rc.collected++
 
-            val rItems = regionItemCounters.getOrPut(topId) { HashMap(32) }
+            val rGroups = regionItemGroups.getOrPut(topId) { HashMap(32) }
 
             // Primary item (+ deduplicated extra items)
             fun recordItem(itemId: Long, stamp: Int) {
@@ -130,9 +155,26 @@ object ProgressStatsCalculator {
                 ic.total++
                 if (isCollected) ic.collected++
 
-                val ric = rItems.getOrPut(itemId) { MutableCount() }
-                ric.total++
-                if (isCollected) ric.collected++
+                val groupKey = resolvedGroupKeyOf(itemId)
+                val group = rGroups.getOrPut(groupKey) {
+                    RegionItemGroup(
+                        itemId = itemId,
+                        name = resolvedNameOf(itemId),
+                        iconId = itemById[itemId]?.iconId ?: 0L
+                    )
+                }
+                if (group.iconId == 0L) {
+                    val candidateIcon = itemById[itemId]?.iconId ?: 0L
+                    if (candidateIcon != 0L) group.iconId = candidateIcon
+                }
+                if (itemId < group.itemId) {
+                    group.itemId = itemId
+                }
+                if (group.lastStamp != stamp) {
+                    group.lastStamp = stamp
+                    group.total++
+                    if (isCollected) group.collected++
+                }
 
                 val pList = itemToPresetIndices[itemId]
                 if (pList != null) {
@@ -186,19 +228,13 @@ object ProgressStatsCalculator {
             } else {
                 "Область #$regionId"
             }
-            val rItems = regionItemCounters[regionId].orEmpty().entries.map { (itemId, ric) ->
-                val item = itemById[itemId]
-                val itemName = if (item != null) {
-                    LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
-                } else {
-                    "Предмет #$itemId"
-                }
+            val rItems = regionItemGroups[regionId].orEmpty().values.map { group ->
                 ItemProgressRow(
-                    itemId = itemId,
-                    name = itemName,
-                    iconId = item?.iconId ?: 0L,
-                    collected = ric.collected,
-                    total = ric.total
+                    itemId = group.itemId,
+                    name = group.name,
+                    iconId = group.iconId,
+                    collected = group.collected,
+                    total = group.total
                 )
             }.sortedWith(compareByDescending<ItemProgressRow> { it.total }.thenBy { it.name.lowercase() })
 

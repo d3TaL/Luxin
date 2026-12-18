@@ -9,41 +9,108 @@ import kotlinx.serialization.json.Json
 data class RuLocalizationPayload(
     val chsToRu: Map<String, String> = emptyMap(),
     val areasById: Map<String, String> = emptyMap(),
-    val itemTypesById: Map<String, String> = emptyMap()
+    val itemTypesById: Map<String, String> = emptyMap(),
+    val enToRu: Map<String, String> = emptyMap()
 )
 
 /**
  * Pure Kotlin localization resolver following the priority:
  * 1. Manual user override in Room (`source = "manual"`, keyed by Kongying ID)
  * 2. Official game TextMap RU translation (`kongying_ru_names.json`)
- * 3. English map dictionary (`type_names.json`) for items when no RU match exists
+ * 3. English map dictionary (`type_names.json`), translated via `enToRu` when available
  * 4. Original Kongying name (`zh-Hans`)
  */
 class RuLocalizationCatalog(
     val chsToRu: Map<String, String>,
     val areasById: Map<Long, String>,
-    val itemTypesById: Map<Long, String>
+    val itemTypesById: Map<Long, String>,
+    val enToRu: Map<String, String> = emptyMap()
 ) {
+    private val normalizedChsToRu: Map<String, String>
+    private val partChsToRu: Map<String, String>
+    private val normalizedEnToRu: Map<String, String>
+
+    init {
+        val norm = HashMap<String, String>(chsToRu.size * 2)
+        val parts = HashMap<String, String>(64)
+        for ((k, v) in chsToRu) {
+            if (v.isBlank()) continue
+            val nk = normalizeKey(k)
+            if (nk.isNotEmpty() && nk !in norm) {
+                norm[nk] = v
+            }
+            if ('-' in nk) {
+                for (part in nk.split('-')) {
+                    if (part.length >= 2 && part !in parts) {
+                        parts[part] = v
+                    }
+                }
+            }
+        }
+        normalizedChsToRu = norm
+        partChsToRu = parts
+
+        val enNorm = HashMap<String, String>(enToRu.size * 2)
+        for ((k, v) in enToRu) {
+            val ek = k.trim().lowercase()
+            if (ek.isNotEmpty() && v.isNotBlank() && ek !in enNorm) {
+                enNorm[ek] = v
+            }
+        }
+        normalizedEnToRu = enNorm
+    }
+
     fun lookupChsToRu(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        chsToRu[trimmed]?.let { return it }
+        lookupDirectOrNormalized(trimmed)?.let { return it }
+        val withoutTrailingParen = trimmed.replace(TRAILING_PAREN_REGEX, "").trim()
+        if (withoutTrailingParen.isNotEmpty() && withoutTrailingParen != trimmed) {
+            lookupDirectOrNormalized(withoutTrailingParen)?.let { return it }
+        }
+        return null
+    }
+
+    fun lookupEnToRu(raw: String): String? {
+        val key = raw.trim().lowercase()
+        if (key.isEmpty()) return null
+        return normalizedEnToRu[key]
+    }
+
+    private fun lookupDirectOrNormalized(trimmed: String): String? {
+        chsToRu[trimmed]?.takeIf { it.isNotBlank() }?.let { return it }
         val cleaned = trimmed.replace(BRACKETS_REGEX, "").trim()
-        chsToRu[cleaned]?.let { return it }
-        if ('-' in cleaned) {
-            for (part in cleaned.split('-').asReversed()) {
-                val p = part.trim()
-                if (p.isNotEmpty()) chsToRu[p]?.let { return it }
+        chsToRu[cleaned]?.takeIf { it.isNotBlank() }?.let { return it }
+        val normalized = normalizeKey(trimmed)
+        if (normalized.isEmpty()) return null
+        normalizedChsToRu[normalized]?.let { return it }
+        if ('-' in normalized) {
+            for (part in normalized.split('-').asReversed()) {
+                if (part.isNotEmpty()) {
+                    normalizedChsToRu[part]?.let { return it }
+                    partChsToRu[part]?.let { return it }
+                }
             }
+        } else {
+            partChsToRu[normalized]?.let { return it }
         }
         return null
     }
 
     companion object {
         private val BRACKETS_REGEX = Regex("[「」【】（）()]")
+        private val DASH_REGEX = Regex("\\s*[-–—－]\\s*")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val TRAILING_PAREN_REGEX = Regex("\\s*[（(][^（()）]*[)）]\\s*$")
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-        val EMPTY = RuLocalizationCatalog(emptyMap(), emptyMap(), emptyMap())
+        val EMPTY = RuLocalizationCatalog(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+
+        private fun normalizeKey(raw: String): String =
+            raw.replace(BRACKETS_REGEX, "")
+                .replace(DASH_REGEX, "-")
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
 
         fun parse(rawJson: String): RuLocalizationCatalog {
             val payload = json.decodeFromString(RuLocalizationPayload.serializer(), rawJson)
@@ -55,7 +122,7 @@ class RuLocalizationCatalog(
             for ((k, v) in payload.itemTypesById) {
                 k.toLongOrNull()?.let { id -> if (v.isNotBlank()) types[id] = v }
             }
-            return RuLocalizationCatalog(payload.chsToRu, areas, types)
+            return RuLocalizationCatalog(payload.chsToRu, areas, types, payload.enToRu)
         }
     }
 }
@@ -91,7 +158,10 @@ object LocalizedNameResolver {
             ?.takeIf { it.isNotBlank() }
             ?.let { return it }
         ruCatalog.lookupChsToRu(item.name)?.let { return it }
-        iconCatalog.nameForIconId(item.iconId)?.takeIf { it.isNotBlank() }?.let { return it }
+        val enFallback = iconCatalog.nameForIconId(item.iconId)?.takeIf { it.isNotBlank() }
+        if (enFallback != null) {
+            return ruCatalog.lookupEnToRu(enFallback) ?: enFallback
+        }
         return item.name.ifBlank { "Предмет #${item.id}" }
     }
 

@@ -55,4 +55,36 @@ class LocalizedNameResolverTest {
         val rawOnly = KongyingItem(id = 51L, name = "神秘点位", areaId = 6L, iconId = 77777L)
         assertEquals("神秘点位", LocalizedNameResolver.resolveItemName(rawOnly, emptyMap(), ruCatalog, iconCatalog))
     }
+
+    @Test
+    fun `lookupChsToRu normalizes dash spacing, matches wood parts, strips trailing parens, and enToRu translates English fallback`() {
+        val ruCatalog = RuLocalizationCatalog.parse(assetsFile("kongying_ru_names.json").readText(Charsets.UTF_8))
+
+        // Wood variants with/without spaces and standalone wood names
+        assertEquals("Древесина адхигамы", ruCatalog.lookupChsToRu("证悟树 - 证悟木"))
+        assertEquals("Древесина адхигамы", ruCatalog.lookupChsToRu("证悟树-证悟木"))
+        assertEquals("Древесина адхигамы", ruCatalog.lookupChsToRu("证悟木"))
+        assertEquals("Сияющая древесина", ruCatalog.lookupChsToRu("辉树-辉木"))
+        assertEquals("Сияющая древесина", ruCatalog.lookupChsToRu("辉木"))
+        assertEquals("Сияющая древесина", ruCatalog.lookupChsToRu("辉木（须弥）"))
+
+        // Fixed mistranslations and areas
+        assertEquals("Яблоко", ruCatalog.lookupChsToRu("苹果"))
+        assertEquals("Кипарис", ruCatalog.lookupChsToRu("香柏树-香柏木"))
+        assertEquals("Инадзума", ruCatalog.areasById[11L])
+        assertEquals("Наруками, Каннадзука, Ясиори", ruCatalog.areasById[12L])
+
+        // English fallback translated via enToRu when CHS name is unknown
+        val iconCatalog = MapIconCatalog(
+            typeNames = mapOf("o412" to "Adhigama Wood", "o417" to "Brightwood"),
+            iconIdToKey = mapOf(326L to "o412", 325L to "o417"),
+            typeFallback = emptyMap(),
+            defaultKey = "o77"
+        )
+        val unknownWood = KongyingItem(id = 9001L, name = "未知木材", areaId = 19L, iconId = 326L)
+        assertEquals(
+            "Древесина адхигамы",
+            LocalizedNameResolver.resolveItemName(unknownWood, emptyMap(), ruCatalog, iconCatalog)
+        )
+    }
 }

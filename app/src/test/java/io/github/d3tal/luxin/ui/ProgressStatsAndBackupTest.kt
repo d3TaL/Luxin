@@ -128,6 +128,65 @@ class ProgressStatsAndBackupTest {
     }
 
     @Test
+    fun `ProgressStatsCalculator merges items with the same resolved name within a region without double-counting`() {
+        val areas = listOf(
+            KongyingArea(id = 18L, name = "须弥", parentId = -1L),
+            KongyingArea(id = 19L, name = "诸法丛林", parentId = 18L),
+            KongyingArea(id = 21L, name = "大赤沙海", parentId = 18L)
+        )
+        val items = listOf(
+            KongyingItem(id = 1332L, name = "兽肉", areaId = 19L, iconId = 84L),
+            KongyingItem(id = 1561L, name = "兽肉", areaId = 21L, iconId = 84L),
+            KongyingItem(id = 1371L, name = "证悟树-证悟木", areaId = 19L, iconId = 326L)
+        )
+        val markers = listOf(
+            marker(id = 1L, itemId = 1332L, areaId = 19L),
+            marker(id = 2L, itemId = 1561L, areaId = 21L),
+            // Multi-item marker referencing both meat item IDs — must count once in the merged row
+            marker(id = 3L, itemId = 1332L, extraItemIds = listOf(1561L), areaId = 19L),
+            marker(id = 4L, itemId = 1371L, areaId = 19L)
+        )
+        val ruCatalog = RuLocalizationCatalog(
+            chsToRu = mapOf(
+                "兽肉" to "Сырое мясо",
+                "证悟树 - 证悟木" to "Древесина адхигамы"
+            ),
+            areasById = mapOf(18L to "Сумеру"),
+            itemTypesById = emptyMap()
+        )
+
+        val summary = ProgressStatsCalculator.compute(
+            markers = markers,
+            areas = areas,
+            items = items,
+            presets = emptyList(),
+            collectedIds = setOf(1L, 3L),
+            hiddenIds = emptySet(),
+            originCounts = emptyMap(),
+            manualOverrides = emptyMap(),
+            ruCatalog = ruCatalog,
+            iconCatalog = MapIconCatalog.EMPTY
+        )
+
+        // Per-itemId counts remain separate for the preset editor
+        assertEquals(CountPair(2, 2), summary.itemCounts[1332L])
+        assertEquals(CountPair(1, 2), summary.itemCounts[1561L])
+
+        // Region rows merge duplicate localized labels into one entry
+        assertEquals(1, summary.regions.size)
+        val sumeru = summary.regions[0]
+        assertEquals("Сумеру", sumeru.name)
+        assertEquals(2, sumeru.items.size)
+        assertEquals("Сырое мясо", sumeru.items[0].name)
+        assertEquals(1332L, sumeru.items[0].itemId)
+        assertEquals(84L, sumeru.items[0].iconId)
+        assertEquals(2, sumeru.items[0].collected)
+        assertEquals(3, sumeru.items[0].total)
+        assertEquals("Древесина адхигамы", sumeru.items[1].name)
+        assertEquals(1, sumeru.items[1].total)
+    }
+
+    @Test
     fun `StarterPresetKind matches oculi, chests and teleports by iconId or Chinese name`() {
         val items = listOf(
             KongyingItem(id = 1L, name = "风神瞳", iconId = 4L),
