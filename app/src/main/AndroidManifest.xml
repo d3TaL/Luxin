@@ -12,6 +12,13 @@
         <package android:name="com.miHoYo.GenshinImpact" />
         <package android:name="com.miHoYo.Yuanshen" />
         <package android:name="com.miHoYo.GenshinImpact.bilibili" />
+        <package android:name="com.appsample.export" />
+        <intent>
+            <action android:name="io.github.d3tal.luxin.module.ACTION_IMPORT_APPSAMPLE" />
+        </intent>
+        <intent>
+            <action android:name="com.appsample.export.ACTION_EXPORT" />
+        </intent>
     </queries>
 
     <application

@@ -79,6 +79,7 @@ import io.github.d3tal.luxin.ui.progress.AppProgressSummary
 import io.github.d3tal.luxin.ui.progress.ProgressScreen
 import io.github.d3tal.luxin.ui.progress.ProgressStatsCalculator
 import io.github.d3tal.luxin.ui.settings.SettingsScreen
+import io.github.d3tal.luxin.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,6 +109,7 @@ fun LuxinApp(appVersionName: String) {
     var pendingFullSession by remember { mutableStateOf(true) }
 
     val permissions by AppControllers.permissions.collectAsStateWithLifecycle()
+    val appsampleModule by AppControllers.appsampleModule.collectAsStateWithLifecycle()
     val pack by AppControllers.pack.collectAsStateWithLifecycle()
     val isKongyingSyncing by AppControllers.kongyingSyncing.collectAsStateWithLifecycle()
     val syncSummary by KongyingSyncManager.syncState.collectAsStateWithLifecycle()
@@ -122,6 +124,7 @@ fun LuxinApp(appVersionName: String) {
     val liveTracking by LiveTrackingStatus.state.collectAsStateWithLifecycle()
 
     val isKongyingReady = catalogItems.isNotEmpty() && allMarkers.isNotEmpty()
+    val darkTheme = resolveDarkTheme(overlayPrefs.appThemeMode)
 
     // Single background aggregation shared by Home, Presets and Progress tabs.
     var progressSummary by remember { mutableStateOf(AppProgressSummary()) }
@@ -377,6 +380,8 @@ fun LuxinApp(appVersionName: String) {
                 activePresets = dataSnapshot.activePresets,
                 hiddenCount = dataSnapshot.hiddenMarkerIds.size,
                 hasMarkersLoaded = allMarkers.isNotEmpty(),
+                appsampleModule = appsampleModule,
+                darkTheme = darkTheme,
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 modifier = contentModifier
             )
@@ -388,8 +393,10 @@ fun LuxinApp(appVersionName: String) {
                 pack = pack,
                 isTrackingActive = liveTracking.enabled,
                 appVersionName = appVersionName,
+                appsampleModule = appsampleModule,
                 onSyncKongying = { AppControllers.syncKongying(context) },
                 onImportPack = ::launchPackPicker,
+                onOpenProgress = { currentTab = AppTab.PROGRESS },
                 onOpenDeveloper = { showDeveloper = true },
                 modifier = contentModifier
             )

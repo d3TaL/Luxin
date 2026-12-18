@@ -1,5 +1,7 @@
 package io.github.d3tal.luxin.ui.progress
 
+import android.app.Activity
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +64,8 @@ import io.github.d3tal.luxin.data.BackupZipCodec
 import io.github.d3tal.luxin.data.FilterPresetSummary
 import io.github.d3tal.luxin.data.ImportMode
 import io.github.d3tal.luxin.data.KongyingMarkerStore
+import io.github.d3tal.luxin.data.LuxinModuleBridge
+import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.data.db.ProgressOrigins
@@ -86,6 +90,8 @@ fun ProgressScreen(
     activePresets: List<FilterPresetSummary>,
     hiddenCount: Int,
     hasMarkersLoaded: Boolean,
+    appsampleModule: LuxinModuleInfo?,
+    darkTheme: Boolean,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -125,10 +131,7 @@ fun ProgressScreen(
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun runImportFromUri(uri: Uri, toastOnSuccess: String? = null) {
         importErrorText = null
         importReportText = null
         isImporting = true
@@ -149,6 +152,9 @@ fun ProgressScreen(
                     )
                 }.onSuccess { report ->
                     importReportText = report.toSummaryText()
+                    if (toastOnSuccess != null) {
+                        Toast.makeText(context, toastOnSuccess, Toast.LENGTH_SHORT).show()
+                    }
                 }.onFailure { err ->
                     importErrorText = "Ошибка импорта: ${err.message}"
                 }
@@ -156,6 +162,24 @@ fun ProgressScreen(
                 isImporting = false
             }
         }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) runImportFromUri(uri)
+    }
+
+    val appsampleModuleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = LuxinModuleBridge.extractResultUri(result.data)
+        if (uri == null) {
+            importErrorText = "Модуль AppSample не вернул файл данных"
+            return@rememberLauncherForActivityResult
+        }
+        runImportFromUri(uri, toastOnSuccess = "Импорт из AppSample завершён")
     }
 
     val importMimeTypes = remember {
@@ -392,27 +416,64 @@ fun ProgressScreen(
                     )
                 }
 
+                val directAppsampleModule = appsampleModule?.takeIf { it.supportsDirectImport }
                 NavRow(
                     title = "Импорт из AppSample",
-                    description = if (hasMarkersLoaded) {
-                        "JSON отмеченных меток AppSample (подбирает по координатам)"
-                    } else {
-                        "Сначала синхронизируйте базу Kongying"
+                    description = when {
+                        !hasMarkersLoaded -> "Сначала синхронизируйте базу Kongying"
+                        directAppsampleModule != null -> "Прямой импорт прямо в приложении · модуль v${directAppsampleModule.versionName}"
+                        else -> "Из JSON-файла · установите модуль AppSample для импорта напрямую"
                     },
                     icon = Icons.Default.Map,
                     onClick = {
                         if (!hasMarkersLoaded) {
                             Toast.makeText(context, "Сначала синхронизируйте базу Kongying в настройках", Toast.LENGTH_SHORT).show()
                         } else if (!isImporting) {
-                            importLauncher.launch(importMimeTypes)
+                            if (directAppsampleModule != null) {
+                                runCatching {
+                                    val launchIntent = LuxinModuleBridge.createAppsampleImportIntent(
+                                        module = directAppsampleModule,
+                                        darkTheme = darkTheme,
+                                        importMode = importMode
+                                    )
+                                    appsampleModuleLauncher.launch(launchIntent)
+                                }.onFailure { err ->
+                                    importErrorText = "Не удалось открыть модуль AppSample: ${err.message}"
+                                }
+                            } else {
+                                importLauncher.launch(importMimeTypes)
+                            }
                         }
                     }
                 ) {
+                    if (directAppsampleModule != null) {
+                        Surface(
+                            color = LuxinColors.extra.goldSubtleFill,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Модуль",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(Spacing.xs))
+                    }
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                if (directAppsampleModule != null && hasMarkersLoaded) {
+                    TextButton(
+                        onClick = { if (!isImporting) importLauncher.launch(importMimeTypes) },
+                        contentPadding = PaddingValues(horizontal = Spacing.xs, vertical = 0.dp)
+                    ) {
+                        Text("Или выбрать JSON AppSample из файла")
+                    }
                 }
 
                 importReportText?.let { report ->

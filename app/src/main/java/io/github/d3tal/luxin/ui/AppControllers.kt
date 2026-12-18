@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import io.github.d3tal.luxin.data.KongyingCatalogStore
 import io.github.d3tal.luxin.data.KongyingMarkerStore
 import io.github.d3tal.luxin.data.KongyingSyncManager
+import io.github.d3tal.luxin.data.LuxinModuleBridge
+import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.overlay.OverlayPrefsStore
@@ -54,6 +56,9 @@ object AppControllers {
     private val _kongyingSyncing = MutableStateFlow(false)
     val kongyingSyncing: StateFlow<Boolean> = _kongyingSyncing.asStateFlow()
 
+    private val _appsampleModule = MutableStateFlow<LuxinModuleInfo?>(null)
+    val appsampleModule: StateFlow<LuxinModuleInfo?> = _appsampleModule.asStateFlow()
+
     @Volatile
     private var started = false
 
@@ -83,6 +88,7 @@ object AppControllers {
             overlay = Settings.canDrawOverlays(context),
             notifications = notif
         )
+        _appsampleModule.value = LuxinModuleBridge.detectAppsampleModule(context)
     }
 
     private suspend fun loadInstalledPack(context: Context) {

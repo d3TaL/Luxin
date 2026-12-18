@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.Button
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.SyncSummary
 import io.github.d3tal.luxin.overlay.AppThemeMode
 import io.github.d3tal.luxin.overlay.HandleSide
@@ -53,8 +55,10 @@ import io.github.d3tal.luxin.ui.components.LuxinCard
 import io.github.d3tal.luxin.ui.components.NavRow
 import io.github.d3tal.luxin.ui.components.ScreenHeader
 import io.github.d3tal.luxin.ui.components.SectionLabel
+import io.github.d3tal.luxin.ui.components.StatusDot
 import io.github.d3tal.luxin.ui.components.SwitchRow
 import io.github.d3tal.luxin.ui.presets.MarkerPicturesSyncCard
+import io.github.d3tal.luxin.ui.theme.LuxinColors
 import io.github.d3tal.luxin.ui.theme.Spacing
 
 private const val DEV_MODE_TAPS_REQUIRED = 7
@@ -68,8 +72,10 @@ fun SettingsScreen(
     pack: ReferencePackState,
     isTrackingActive: Boolean,
     appVersionName: String,
+    appsampleModule: LuxinModuleInfo?,
     onSyncKongying: () -> Unit,
     onImportPack: () -> Unit,
+    onOpenProgress: () -> Unit,
     onOpenDeveloper: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -311,6 +317,39 @@ fun SettingsScreen(
         }
 
         MarkerPicturesSyncCard()
+
+        // Modules
+        SectionLabel("Модули")
+        LuxinCard {
+            val installed = appsampleModule != null
+            val directReady = appsampleModule?.supportsDirectImport == true
+            val dotColor = when {
+                directReady -> LuxinColors.extra.success
+                installed -> LuxinColors.extra.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val moduleSubtitle = when {
+                directReady -> "Установлен (v${appsampleModule!!.versionName}) · прямой импорт активен на вкладке «Прогресс»"
+                installed -> "Установлена старая версия (${appsampleModule!!.versionName}) · обновите APK модуля"
+                else -> "Не установлен · ставится отдельным APK без ярлыка в меню и добавляет импорт прямо в Luxin"
+            }
+            NavRow(
+                title = "Модуль AppSample",
+                description = moduleSubtitle,
+                icon = Icons.Default.Extension,
+                onClick = { if (directReady) onOpenProgress() }
+            ) {
+                StatusDot(dotColor)
+                if (directReady) {
+                    Spacer(Modifier.width(Spacing.s))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
 
         // About
         SectionLabel("О приложении")
