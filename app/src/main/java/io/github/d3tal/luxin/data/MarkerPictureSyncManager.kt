@@ -15,6 +15,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -59,6 +61,8 @@ data class PictureSyncState(
     val skippedCached: Int = 0,
     val failed: Int = 0,
     val bytesAdded: Long = 0L,
+    val retryPass: Int = 0,
+    val recoveredByRetry: Int = 0,
     val statusText: String? = null,
     val errorText: String? = null
 ) {
@@ -202,6 +206,9 @@ object MarkerPictureSyncManager {
     private const val REQUEST_PACING_MS = 20L
     private const val RATE_LIMIT_BACKOFF_MS = 2_500L
     private const val MAX_CONSECUTIVE_RATE_LIMITS = 8
+    const val MAX_RETRY_PASSES = 3
+    private val RETRY_PASS_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L)
+    private val PASS_CONCURRENCY = intArrayOf(6, 4, 2, 2)
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val _state = MutableStateFlow(PictureSyncState())
@@ -242,64 +249,167 @@ object MarkerPictureSyncManager {
         MarkerPictureSyncService.start(appCtx)
 
         activeJob = scope.launch {
-            val processed = AtomicInteger(0)
-            val downloaded = AtomicInteger(0)
-            val skipped = AtomicInteger(0)
-            val failed = AtomicInteger(0)
-            val bytesAdded = AtomicLong(0L)
-            val consecutiveRateLimits = AtomicInteger(0)
-            val semaphore = Semaphore(MAX_CONCURRENCY)
-            var stoppedByRateLimit = false
-
             try {
+                runSyncWithAutoRetry(
+                    scopeLabel = scopeLabel,
+                    urls = urls,
+                    downloader = { url -> MarkerPictureLoader.downloadAndCache(appCtx, url) },
+                    onState = { next -> _state.value = next }
+                )
+            } finally {
+                _cacheStats.value = MarkerPictureLoader.computeCacheStats(appCtx)
+            }
+        }
+    }
+
+    /**
+     * Runs the initial download pass followed by up to [MAX_RETRY_PASSES] automatic retry passes
+     * for transient failures (network/timeout/5xx/individual 429-503) with exponential backoff
+     * and reduced concurrency. Extracted with injectable [downloader] and [delayFn] for unit tests.
+     */
+    internal suspend fun runSyncWithAutoRetry(
+        scopeLabel: String,
+        urls: List<String>,
+        downloader: suspend (String) -> PictureDownloadResult,
+        onState: (PictureSyncState) -> Unit,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        pacingMs: Long = REQUEST_PACING_MS,
+        rateLimitBackoffMs: Long = RATE_LIMIT_BACKOFF_MS,
+        retryDelaysMs: LongArray = RETRY_PASS_DELAYS_MS,
+        maxRetryPasses: Int = MAX_RETRY_PASSES,
+        maxConsecutiveRateLimits: Int = MAX_CONSECUTIVE_RATE_LIMITS
+    ) {
+        val total = urls.size
+        val processed = AtomicInteger(0)
+        val downloaded = AtomicInteger(0)
+        val skipped = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+        val recovered = AtomicInteger(0)
+        val bytesAdded = AtomicLong(0L)
+        val stoppedByRateLimit = AtomicBoolean(false)
+
+        try {
+            var currentBatch = urls
+            for (attempt in 0..maxRetryPasses) {
+                if (currentBatch.isEmpty() || stoppedByRateLimit.get()) break
+
+                if (attempt > 0) {
+                    val waitMs = if (retryDelaysMs.isNotEmpty()) {
+                        retryDelaysMs[(attempt - 1).coerceAtMost(retryDelaysMs.lastIndex)]
+                    } else 0L
+                    val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                    onState(
+                        PictureSyncState(
+                            running = true,
+                            scopeLabel = scopeLabel,
+                            total = total,
+                            processed = processed.get(),
+                            downloaded = downloaded.get(),
+                            skippedCached = skipped.get(),
+                            failed = failed.get(),
+                            bytesAdded = bytesAdded.get(),
+                            retryPass = attempt,
+                            recoveredByRetry = recovered.get(),
+                            statusText = if (waitMs > 0L) {
+                                "Автоповтор $attempt/$maxRetryPasses: ${currentBatch.size} шт. (пауза $waitSec с)…"
+                            } else {
+                                "Автоповтор $attempt/$maxRetryPasses: ${currentBatch.size} шт.…"
+                            }
+                        )
+                    )
+                    if (waitMs > 0L) delayFn(waitMs)
+                }
+
+                val consecutiveRateLimits = AtomicInteger(0)
+                val nextRetry = ConcurrentLinkedQueue<String>()
+                val passTotal = currentBatch.size
+                val passProcessed = AtomicInteger(0)
+                val concurrency = PASS_CONCURRENCY[attempt.coerceAtMost(PASS_CONCURRENCY.lastIndex)]
+                val semaphore = Semaphore(concurrency)
+
                 coroutineScope {
-                    for (url in urls) {
-                        if (!isActive || stoppedByRateLimit) break
+                    for (url in currentBatch) {
+                        if (!isActive || stoppedByRateLimit.get()) break
                         semaphore.acquire()
-                        if (!isActive || stoppedByRateLimit) {
+                        if (!isActive || stoppedByRateLimit.get()) {
                             semaphore.release()
                             break
                         }
                         launch {
                             try {
-                                val res = MarkerPictureLoader.downloadAndCache(appCtx, url)
+                                val res = downloader(url)
                                 when (res.outcome) {
                                     PictureDownloadOutcome.ALREADY_CACHED -> {
                                         skipped.incrementAndGet()
+                                        if (attempt > 0) {
+                                            failed.decrementAndGet()
+                                            recovered.incrementAndGet()
+                                        }
                                         consecutiveRateLimits.set(0)
                                     }
                                     PictureDownloadOutcome.DOWNLOADED -> {
                                         downloaded.incrementAndGet()
                                         bytesAdded.addAndGet(res.bytesWritten)
+                                        if (attempt > 0) {
+                                            failed.decrementAndGet()
+                                            recovered.incrementAndGet()
+                                        }
                                         consecutiveRateLimits.set(0)
-                                        delay(REQUEST_PACING_MS)
+                                        if (pacingMs > 0L) delayFn(pacingMs)
                                     }
                                     PictureDownloadOutcome.RATE_LIMITED -> {
-                                        failed.incrementAndGet()
-                                        if (consecutiveRateLimits.incrementAndGet() >= MAX_CONSECUTIVE_RATE_LIMITS) {
-                                            stoppedByRateLimit = true
-                                        } else {
-                                            delay(RATE_LIMIT_BACKOFF_MS)
+                                        if (attempt == 0) failed.incrementAndGet()
+                                        nextRetry.add(url)
+                                        if (consecutiveRateLimits.incrementAndGet() >= maxConsecutiveRateLimits) {
+                                            stoppedByRateLimit.set(true)
+                                        } else if (rateLimitBackoffMs > 0L) {
+                                            delayFn(rateLimitBackoffMs)
                                         }
                                     }
                                     PictureDownloadOutcome.FAILED -> {
-                                        failed.incrementAndGet()
-                                        delay(REQUEST_PACING_MS)
+                                        if (attempt == 0) failed.incrementAndGet()
+                                        if (res.retryable) nextRetry.add(url)
+                                        if (pacingMs > 0L) delayFn(pacingMs)
                                     }
                                 }
-                                val done = processed.incrementAndGet()
-                                if (done == total || done % 4 == 0) {
-                                    _state.value = PictureSyncState(
-                                        running = true,
-                                        scopeLabel = scopeLabel,
-                                        total = total,
-                                        processed = done,
-                                        downloaded = downloaded.get(),
-                                        skippedCached = skipped.get(),
-                                        failed = failed.get(),
-                                        bytesAdded = bytesAdded.get(),
-                                        statusText = "Загрузка ($scopeLabel): $done / $total"
-                                    )
+                                if (attempt == 0) {
+                                    val done = processed.incrementAndGet()
+                                    if (done == total || done % 4 == 0) {
+                                        onState(
+                                            PictureSyncState(
+                                                running = true,
+                                                scopeLabel = scopeLabel,
+                                                total = total,
+                                                processed = done,
+                                                downloaded = downloaded.get(),
+                                                skippedCached = skipped.get(),
+                                                failed = failed.get().coerceAtLeast(0),
+                                                bytesAdded = bytesAdded.get(),
+                                                retryPass = 0,
+                                                recoveredByRetry = recovered.get(),
+                                                statusText = "Загрузка ($scopeLabel): $done / $total"
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    val pDone = passProcessed.incrementAndGet()
+                                    if (pDone == passTotal || pDone % 2 == 0) {
+                                        onState(
+                                            PictureSyncState(
+                                                running = true,
+                                                scopeLabel = scopeLabel,
+                                                total = total,
+                                                processed = processed.get(),
+                                                downloaded = downloaded.get(),
+                                                skippedCached = skipped.get(),
+                                                failed = failed.get().coerceAtLeast(0),
+                                                bytesAdded = bytesAdded.get(),
+                                                retryPass = attempt,
+                                                recoveredByRetry = recovered.get(),
+                                                statusText = "Автоповтор $attempt/$maxRetryPasses: $pDone / $passTotal"
+                                            )
+                                        )
+                                    }
                                 }
                             } finally {
                                 semaphore.release()
@@ -308,13 +418,18 @@ object MarkerPictureSyncManager {
                     }
                 }
 
-                val finalDone = processed.get()
-                val finalDownloaded = downloaded.get()
-                val finalSkipped = skipped.get()
-                val finalFailed = failed.get()
-                val finalBytes = bytesAdded.get()
+                currentBatch = nextRetry.toList()
+            }
 
-                _state.value = PictureSyncState(
+            val finalDone = processed.get()
+            val finalDownloaded = downloaded.get()
+            val finalSkipped = skipped.get()
+            val finalFailed = failed.get().coerceAtLeast(0)
+            val finalRecovered = recovered.get()
+            val finalBytes = bytesAdded.get()
+
+            onState(
+                PictureSyncState(
                     running = false,
                     scopeLabel = scopeLabel,
                     total = total,
@@ -323,34 +438,41 @@ object MarkerPictureSyncManager {
                     skippedCached = finalSkipped,
                     failed = finalFailed,
                     bytesAdded = finalBytes,
-                    statusText = if (stoppedByRateLimit) {
+                    retryPass = 0,
+                    recoveredByRetry = finalRecovered,
+                    statusText = if (stoppedByRateLimit.get()) {
                         "Пауза (лимит сервера): скачано $finalDownloaded, уже было $finalSkipped"
                     } else {
-                        "Готово ($scopeLabel): скачано $finalDownloaded (${formatBytes(finalBytes)}), " +
-                            "уже было $finalSkipped" +
-                            if (finalFailed > 0) ", ошибок $finalFailed" else ""
+                        buildString {
+                            append("Готово ($scopeLabel): скачано $finalDownloaded (${formatBytes(finalBytes)}), ")
+                            append("уже было $finalSkipped")
+                            if (finalRecovered > 0) append(" (докачано повтором: $finalRecovered)")
+                            if (finalFailed > 0) append(", ошибок $finalFailed")
+                        }
                     },
-                    errorText = if (stoppedByRateLimit) {
+                    errorText = if (stoppedByRateLimit.get()) {
                         "Сервер временно ограничил частоту запросов (HTTP 429/503). Уже скачанные подсказки сохранены — повторите позже."
                     } else null
                 )
-            } catch (_: CancellationException) {
-                val finalDownloaded = downloaded.get()
-                val finalSkipped = skipped.get()
-                _state.value = PictureSyncState(
+            )
+        } catch (e: CancellationException) {
+            val finalDownloaded = downloaded.get()
+            val finalSkipped = skipped.get()
+            onState(
+                PictureSyncState(
                     running = false,
                     scopeLabel = scopeLabel,
                     total = total,
                     processed = processed.get(),
                     downloaded = finalDownloaded,
                     skippedCached = finalSkipped,
-                    failed = failed.get(),
+                    failed = failed.get().coerceAtLeast(0),
                     bytesAdded = bytesAdded.get(),
+                    recoveredByRetry = recovered.get(),
                     statusText = "Остановлено: сохранено $finalDownloaded новых (уже было $finalSkipped)"
                 )
-            } finally {
-                _cacheStats.value = MarkerPictureLoader.computeCacheStats(appCtx)
-            }
+            )
+            throw e
         }
     }
 

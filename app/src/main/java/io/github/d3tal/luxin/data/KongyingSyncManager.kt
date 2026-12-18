@@ -274,14 +274,40 @@ object KongyingSyncManager {
             .header("Authorization", "Bearer $token")
             .get()
             .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Chunk HTTP ${resp.code} for $path")
+        val retryDelaysMs = longArrayOf(500L, 1_500L, 3_000L)
+        var lastError: Exception? = null
+        for (attempt in 0..retryDelaysMs.size) {
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (!resp.isSuccessful) {
+                        val err = IllegalStateException("Chunk HTTP $code for $path")
+                        if (MarkerPictureLoader.isRetryableHttpCode(code) && attempt < retryDelaysMs.size) {
+                            lastError = err
+                        } else {
+                            throw err
+                        }
+                    } else {
+                        val bytes = resp.body?.bytes()
+                            ?: throw IllegalStateException("Empty chunk body for $path")
+                        val tmp = File(cacheDir, "$cacheFileName.tmp")
+                        tmp.writeBytes(bytes)
+                        if (!tmp.renameTo(file)) {
+                            file.writeBytes(bytes)
+                            tmp.delete()
+                        }
+                        return bytes
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                lastError = e
+                if (attempt >= retryDelaysMs.size) throw e
             }
-            val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty chunk body")
-            file.writeBytes(bytes)
-            return bytes
+            if (attempt < retryDelaysMs.size) {
+                Thread.sleep(retryDelaysMs[attempt])
+            }
         }
+        throw lastError ?: IllegalStateException("Failed to fetch chunk $path")
     }
 
     private fun gunzipToString(compressed: ByteArray): String {

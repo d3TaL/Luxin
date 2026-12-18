@@ -1,5 +1,6 @@
 package io.github.d3tal.luxin.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -28,8 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -137,18 +138,30 @@ fun StatusDot(color: Color, modifier: Modifier = Modifier) {
 /** Gold rounded progress bar with a value fraction in [0, 1]. */
 @Composable
 fun GoldProgressBar(fraction: Float, modifier: Modifier = Modifier, height: Int = 8) {
-    LinearProgressIndicator(
-        progress = { fraction.coerceIn(0f, 1f) },
+    val clamped = fraction.coerceIn(0f, 1f)
+    val trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val fillColor = MaterialTheme.colorScheme.primary
+    Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(height.dp)
-            .clip(RoundedCornerShape(height.dp)),
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-        strokeCap = StrokeCap.Round,
-        gapSize = 0.dp,
-        drawStopIndicator = {}
-    )
+    ) {
+        val radius = size.height / 2f
+        val corner = CornerRadius(radius, radius)
+        drawRoundRect(
+            color = trackColor,
+            size = size,
+            cornerRadius = corner
+        )
+        if (clamped > 0f && size.width > 0f) {
+            val fillWidth = (size.width * clamped).coerceIn(size.height.coerceAtMost(size.width), size.width)
+            drawRoundRect(
+                color = fillColor,
+                size = Size(fillWidth, size.height),
+                cornerRadius = corner
+            )
+        }
+    }
 }
 
 /** "Name ······ 12 / 40" line with a progress bar below. */

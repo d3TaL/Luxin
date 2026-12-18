@@ -498,12 +498,13 @@ private fun RegionProgressCard(
     onToggle: () -> Unit
 ) {
     val context = LocalContext.current
-    LuxinCard(contentPadding = 16) {
+    LuxinCard(contentPadding = 12) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onToggle),
+                .clickable(onClick = onToggle)
+                .padding(Spacing.xs),
             verticalArrangement = Arrangement.spacedBy(Spacing.s)
         ) {
             Row(
@@ -529,8 +530,14 @@ private fun RegionProgressCard(
         }
 
         if (expanded && region.items.isNotEmpty()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+            Column(
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(Spacing.s)
+            ) {
                 for (item in region.items) {
                     val iconBitmap = remember(item.iconId) {
                         MapIconRepository.getBitmapForIconId(context, item.iconId)?.asImageBitmap()

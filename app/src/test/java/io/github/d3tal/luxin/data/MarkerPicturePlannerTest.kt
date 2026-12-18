@@ -1,5 +1,8 @@
 package io.github.d3tal.luxin.data
 
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -148,5 +151,90 @@ class MarkerPicturePlannerTest {
         assertTrue(MarkerPictureLoader.isValidUrl("https://oss.yuanshen.site/a.png"))
         assertFalse(MarkerPictureLoader.isValidUrl(""))
         assertFalse(MarkerPictureLoader.isValidUrl("file:///etc/passwd"))
+    }
+
+    @Test
+    fun `isRetryableHttpCode distinguishes transient from permanent errors`() {
+        assertTrue(MarkerPictureLoader.isRetryableHttpCode(-1))
+        assertTrue(MarkerPictureLoader.isRetryableHttpCode(408))
+        assertTrue(MarkerPictureLoader.isRetryableHttpCode(429))
+        assertTrue(MarkerPictureLoader.isRetryableHttpCode(500))
+        assertTrue(MarkerPictureLoader.isRetryableHttpCode(503))
+        assertFalse(MarkerPictureLoader.isRetryableHttpCode(400))
+        assertFalse(MarkerPictureLoader.isRetryableHttpCode(403))
+        assertFalse(MarkerPictureLoader.isRetryableHttpCode(404))
+        assertFalse(MarkerPictureLoader.isRetryableHttpCode(200))
+    }
+
+    @Test
+    fun `runSyncWithAutoRetry recovers transient failures and skips non-retryable ones`() = runBlocking {
+        val attempts = ConcurrentHashMap<String, AtomicInteger>()
+        val delays = mutableListOf<Long>()
+        val states = mutableListOf<PictureSyncState>()
+        val urls = listOf("ok", "flaky1", "flaky2", "perm404", "cached")
+
+        MarkerPictureSyncManager.runSyncWithAutoRetry(
+            scopeLabel = "test",
+            urls = urls,
+            downloader = { url ->
+                val n = attempts.computeIfAbsent(url) { AtomicInteger(0) }.incrementAndGet()
+                when (url) {
+                    "ok" -> PictureDownloadResult(PictureDownloadOutcome.DOWNLOADED, 100L)
+                    "cached" -> PictureDownloadResult(PictureDownloadOutcome.ALREADY_CACHED)
+                    "perm404" -> PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = false)
+                    "flaky1" -> if (n < 2) PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = true)
+                    else PictureDownloadResult(PictureDownloadOutcome.DOWNLOADED, 200L)
+                    "flaky2" -> if (n < 3) PictureDownloadResult(PictureDownloadOutcome.RATE_LIMITED, retryable = true)
+                    else PictureDownloadResult(PictureDownloadOutcome.DOWNLOADED, 300L)
+                    else -> PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = false)
+                }
+            },
+            onState = { states.add(it) },
+            delayFn = { ms -> delays.add(ms) },
+            pacingMs = 0L,
+            rateLimitBackoffMs = 0L,
+            retryDelaysMs = longArrayOf(1000L, 2000L, 3000L),
+            maxRetryPasses = 3,
+            maxConsecutiveRateLimits = 8
+        )
+
+        assertEquals(1, attempts["ok"]!!.get())
+        assertEquals(1, attempts["cached"]!!.get())
+        assertEquals(1, attempts["perm404"]!!.get())
+        assertEquals(2, attempts["flaky1"]!!.get())
+        assertEquals(3, attempts["flaky2"]!!.get())
+        assertEquals(listOf(1000L, 2000L), delays)
+
+        val finalState = states.last()
+        assertFalse(finalState.running)
+        assertEquals(5, finalState.total)
+        assertEquals(5, finalState.processed)
+        assertEquals(3, finalState.downloaded)
+        assertEquals(1, finalState.skippedCached)
+        assertEquals(1, finalState.failed)
+        assertEquals(2, finalState.recoveredByRetry)
+        assertEquals(600L, finalState.bytesAdded)
+    }
+
+    @Test
+    fun `runSyncWithAutoRetry stops cleanly on sustained rate limiting`() = runBlocking {
+        val states = mutableListOf<PictureSyncState>()
+        val urls = (1..10).map { "u$it" }
+        MarkerPictureSyncManager.runSyncWithAutoRetry(
+            scopeLabel = "rl",
+            urls = urls,
+            downloader = { PictureDownloadResult(PictureDownloadOutcome.RATE_LIMITED, retryable = true) },
+            onState = { states.add(it) },
+            delayFn = {},
+            pacingMs = 0L,
+            rateLimitBackoffMs = 0L,
+            retryDelaysMs = longArrayOf(1000L),
+            maxRetryPasses = 2,
+            maxConsecutiveRateLimits = 2
+        )
+        val finalState = states.last()
+        assertFalse(finalState.running)
+        assertTrue(finalState.errorText != null)
+        assertTrue(finalState.statusText!!.contains("лимит сервера"))
     }
 }

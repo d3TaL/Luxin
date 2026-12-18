@@ -21,7 +21,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -48,6 +47,7 @@ import io.github.d3tal.luxin.data.PictureRegionOption
 import io.github.d3tal.luxin.data.PictureSyncPlan
 import io.github.d3tal.luxin.data.PictureSyncScopeMode
 import io.github.d3tal.luxin.ui.components.CardShape
+import io.github.d3tal.luxin.ui.components.GoldProgressBar
 import io.github.d3tal.luxin.ui.theme.LuxinColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -311,10 +311,18 @@ fun MarkerPicturesSyncCard() {
                 )
 
                 if (syncState.running) {
-                    LinearProgressIndicator(
-                        progress = { syncState.progressFraction },
-                        modifier = Modifier.fillMaxWidth()
+                    GoldProgressBar(
+                        fraction = syncState.progressFraction,
+                        height = 6
                     )
+                    if (syncState.retryPass > 0 && !syncState.statusText.isNullOrBlank()) {
+                        Text(
+                            text = syncState.statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
                         text = "${syncState.processed} / ${syncState.total} · " +
                             "скачано: ${syncState.downloaded} (${MarkerPictureSyncManager.formatBytes(syncState.bytesAdded)})" +

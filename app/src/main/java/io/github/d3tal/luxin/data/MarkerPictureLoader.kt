@@ -25,7 +25,8 @@ enum class PictureDownloadOutcome {
 
 data class PictureDownloadResult(
     val outcome: PictureDownloadOutcome,
-    val bytesWritten: Long = 0L
+    val bytesWritten: Long = 0L,
+    val retryable: Boolean = false
 )
 
 data class PictureCacheStats(
@@ -140,27 +141,33 @@ object MarkerPictureLoader {
 
         val (rawBytes, httpCode) = fetchUrlBytes(trimmed)
         if (httpCode == 429 || httpCode == 503) {
-            return@withContext PictureDownloadResult(PictureDownloadOutcome.RATE_LIMITED)
+            return@withContext PictureDownloadResult(PictureDownloadOutcome.RATE_LIMITED, retryable = true)
         }
         if (rawBytes == null || rawBytes.isEmpty()) {
-            return@withContext PictureDownloadResult(PictureDownloadOutcome.FAILED)
+            return@withContext PictureDownloadResult(
+                PictureDownloadOutcome.FAILED,
+                retryable = isRetryableHttpCode(httpCode)
+            )
         }
 
         val decoded = decodeDownsampled(rawBytes, MAX_DIM_PX)
-            ?: return@withContext PictureDownloadResult(PictureDownloadOutcome.FAILED)
+            ?: return@withContext PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = true)
         try {
             val written = writeWebpAtomically(decoded, target)
             if (written > 0L) {
                 PictureDownloadResult(PictureDownloadOutcome.DOWNLOADED, written)
             } else {
-                PictureDownloadResult(PictureDownloadOutcome.FAILED)
+                PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = true)
             }
         } catch (_: Exception) {
-            PictureDownloadResult(PictureDownloadOutcome.FAILED)
+            PictureDownloadResult(PictureDownloadOutcome.FAILED, retryable = true)
         } finally {
             decoded.recycle()
         }
     }
+
+    internal fun isRetryableHttpCode(httpCode: Int): Boolean =
+        httpCode == -1 || httpCode == 408 || httpCode == 429 || httpCode in 500..599
 
     suspend fun computeCacheStats(context: Context): PictureCacheStats = withContext(Dispatchers.IO) {
         val root = offlineRootDir(context)
