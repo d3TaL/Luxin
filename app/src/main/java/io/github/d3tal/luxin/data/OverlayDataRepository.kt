@@ -67,6 +67,27 @@ data class OverlayDataSnapshot(
         }
 }
 
+/** Built-in starter preset templates built directly from Kongying catalog items. */
+enum class StarterPresetKind(val displayName: String) {
+    OCULI("Окулусы"),
+    CHESTS("Сундуки"),
+    TELEPORTS("Телепорты и Статуи");
+
+    fun matchItemIds(items: List<KongyingItem>): List<Long> = when (this) {
+        OCULI -> items.filter { it.iconId in OCULUS_ICON_IDS || "神瞳" in it.name }.map { it.id }
+        CHESTS -> items.filter { it.iconId in CHEST_ICON_IDS || "宝箱" in it.name }.map { it.id }
+        TELEPORTS -> items.filter {
+            it.iconId in TELEPORT_ICON_IDS || "传送锚点" in it.name || "七天神像" in it.name
+        }.map { it.id }
+    }
+
+    companion object {
+        private val OCULUS_ICON_IDS = setOf(4L, 114L, 194L, 315L, 625L, 814L, 153L, 1167L)
+        private val CHEST_ICON_IDS = setOf(6L, 8L, 15L, 16L, 269L, 456L)
+        private val TELEPORT_ICON_IDS = setOf(49L, 1L, 2L, 3L)
+    }
+}
+
 /**
  * Room-backed repository shared by [io.github.d3tal.luxin.overlay.OverlayService] and
  * [io.github.d3tal.luxin.MainActivity].
@@ -257,28 +278,33 @@ object OverlayDataRepository {
         val dao = requireDb(context).filterPresetDao()
         if (dao.countPresets() > 0) return@withContext
 
-        val oculusIconIds = setOf(4L, 114L, 194L, 315L, 625L, 814L, 153L, 1167L)
-        val chestIconIds = setOf(6L, 8L, 15L, 16L, 269L, 456L)
-        val teleportIconIds = setOf(49L, 1L, 2L, 3L)
-
-        val oculusItemIds = items.filter { it.iconId in oculusIconIds || "神瞳" in it.name }.map { it.id }
-        val chestItemIds = items.filter { it.iconId in chestIconIds || "宝箱" in it.name }.map { it.id }
-        val teleportItemIds = items.filter { it.iconId in teleportIconIds || "传送锚点" in it.name || "七天神像" in it.name }
-            .map { it.id }
-
         var order = 0
-        if (oculusItemIds.isNotEmpty()) {
-            val id = dao.insertPreset(FilterPresetEntity(name = "Окулусы", enabled = false, sortOrder = order++, createdAt = System.currentTimeMillis()))
-            dao.replacePresetItems(id, oculusItemIds)
+        for (kind in StarterPresetKind.entries) {
+            val matched = kind.matchItemIds(items)
+            if (matched.isNotEmpty()) {
+                val id = dao.insertPreset(
+                    FilterPresetEntity(
+                        name = kind.displayName,
+                        enabled = false,
+                        sortOrder = order++,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                dao.replacePresetItems(id, matched)
+            }
         }
-        if (chestItemIds.isNotEmpty()) {
-            val id = dao.insertPreset(FilterPresetEntity(name = "Сундуки", enabled = false, sortOrder = order++, createdAt = System.currentTimeMillis()))
-            dao.replacePresetItems(id, chestItemIds)
-        }
-        if (teleportItemIds.isNotEmpty()) {
-            val id = dao.insertPreset(FilterPresetEntity(name = "Телепорты и Статуи", enabled = false, sortOrder = order++, createdAt = System.currentTimeMillis()))
-            dao.replacePresetItems(id, teleportItemIds)
-        }
+    }
+
+    /** Creates a single starter preset from the current catalog; returns true if any items matched. */
+    suspend fun createStarterPreset(
+        context: Context,
+        kind: StarterPresetKind,
+        items: List<KongyingItem>
+    ): Boolean = withContext(Dispatchers.IO) {
+        val matched = kind.matchItemIds(items)
+        if (matched.isEmpty()) return@withContext false
+        createPreset(context, kind.displayName, matched)
+        true
     }
 
     suspend fun exportLuxinBackupJson(context: Context): String = withContext(Dispatchers.IO) {

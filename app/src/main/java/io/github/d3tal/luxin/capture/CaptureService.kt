@@ -185,6 +185,7 @@ class CaptureService : Service() {
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_HIDE_OVERLAY = "extra_hide_overlay"
+        const val EXTRA_AUTO_START_TRACKING = "extra_auto_start_tracking"
         private const val CHANNEL = "luxin_capture_channel"
         private const val NOTIFICATION_ID = 1001
         private val _isRunning = MutableStateFlow(false)
@@ -192,11 +193,12 @@ class CaptureService : Service() {
         private val _latestResult = MutableStateFlow<CaptureResult?>(null)
         val latestResult: StateFlow<CaptureResult?> = _latestResult.asStateFlow()
 
-        fun start(context: Context, resultCode: Int, data: Intent) {
+        fun start(context: Context, resultCode: Int, data: Intent, autoStartTracking: Boolean = false) {
             context.startForegroundService(Intent(context, CaptureService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
+                putExtra(EXTRA_AUTO_START_TRACKING, autoStartTracking)
             })
         }
 
@@ -242,7 +244,12 @@ class CaptureService : Service() {
             ACTION_START -> {
                 val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 val data = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                if (code != 0 && data != null) startCapture(code, data) else {
+                if (code != 0 && data != null) {
+                    startCapture(code, data)
+                    if (_isRunning.value && intent.getBooleanExtra(EXTRA_AUTO_START_TRACKING, false)) {
+                        startLiveTracking()
+                    }
+                } else {
                     reportError("Не получено разрешение MediaProjection")
                     stopSelf()
                 }

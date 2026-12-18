@@ -1,5 +1,6 @@
 package io.github.d3tal.luxin.ui.presets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -46,6 +47,8 @@ import io.github.d3tal.luxin.data.MarkerPictureSyncManager
 import io.github.d3tal.luxin.data.PictureRegionOption
 import io.github.d3tal.luxin.data.PictureSyncPlan
 import io.github.d3tal.luxin.data.PictureSyncScopeMode
+import io.github.d3tal.luxin.ui.components.CardShape
+import io.github.d3tal.luxin.ui.theme.LuxinColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -150,7 +153,9 @@ fun MarkerPicturesSyncCard() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = CardShape,
+        border = BorderStroke(1.dp, LuxinColors.extra.goldBorder.copy(alpha = 0.18f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
