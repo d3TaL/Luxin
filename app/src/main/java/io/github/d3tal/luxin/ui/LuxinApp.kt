@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
@@ -71,6 +72,7 @@ import io.github.d3tal.luxin.overlay.OverlayService
 import io.github.d3tal.luxin.tracker.LiveTrackingStatus
 import io.github.d3tal.luxin.ui.dev.DeveloperScreen
 import io.github.d3tal.luxin.ui.home.HomeScreen
+import io.github.d3tal.luxin.ui.map.MapScreen
 import io.github.d3tal.luxin.ui.presets.PresetEditorScreen
 import io.github.d3tal.luxin.ui.presets.PresetsScreen
 import io.github.d3tal.luxin.ui.progress.AppProgressSummary
@@ -83,6 +85,7 @@ import kotlinx.coroutines.withContext
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
     HOME("Главная", Icons.Default.Home),
+    MAP("Карта", Icons.Default.Map),
     PRESETS("Пресеты", Icons.Default.Tune),
     PROGRESS("Прогресс", Icons.Default.BarChart),
     SETTINGS("Настройки", Icons.Default.Settings)
@@ -321,6 +324,30 @@ fun LuxinApp(appVersionName: String) {
                 modifier = contentModifier
             )
 
+            AppTab.MAP -> MapScreen(
+                allMarkers = allMarkers,
+                catalogAreas = catalogAreas,
+                catalogItems = catalogItems,
+                presets = dataSnapshot.presets,
+                activeAllowedItemIds = dataSnapshot.activeAllowedItemIds,
+                collectedIds = dataSnapshot.collectedMarkerIds,
+                hiddenIds = dataSnapshot.hiddenMarkerIds,
+                markerOrigins = dataSnapshot.markerOrigins,
+                manualOverrides = dataSnapshot.manualLocalizedNames,
+                dataVersion = dataSnapshot.version,
+                onTogglePreset = { id ->
+                    scope.launch { OverlayDataRepository.togglePresetEnabled(context, id) }
+                },
+                onSetCollected = { markerId, collected ->
+                    scope.launch { OverlayDataRepository.setMarkerCollected(context, markerId, collected) }
+                },
+                onHideMarker = { markerId ->
+                    scope.launch { OverlayDataRepository.setMarkerHidden(context, markerId, true) }
+                },
+                onOpenSettings = { currentTab = AppTab.SETTINGS },
+                modifier = contentModifier
+            )
+
             AppTab.PRESETS -> PresetsScreen(
                 presets = dataSnapshot.presets,
                 presetCounts = progressSummary.presetCounts,
@@ -413,7 +440,11 @@ fun LuxinApp(appVersionName: String) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = if (currentTab == AppTab.MAP) {
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+            } else {
+                WindowInsets.safeDrawing
+            },
             bottomBar = {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,

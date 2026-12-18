@@ -34,6 +34,8 @@ data class OverlayDataSnapshot(
     val hiddenMarkerIds: Set<Long> = emptySet(),
     val presets: List<FilterPresetSummary> = emptyList(),
     val manualLocalizedNames: Map<Pair<String, Long>, String> = emptyMap(),
+    /** Per-marker progress origin (`manual`, `import_kongying`, `import_appsample`, …). */
+    val markerOrigins: Map<Long, String> = emptyMap(),
     /** Progress row counts per `origin` (`manual`, `import_kongying`, `import_appsample`, …). */
     val progressOriginCounts: Map<String, Int> = emptyMap(),
     val version: Long = 1L
@@ -116,17 +118,18 @@ object OverlayDataRepository {
             started = true
 
             scope.launch {
-                database.progressDao().observeMarkerIds(MarkerSources.KONGYING).collect { ids ->
+                database.progressDao().observeMarkerOrigins(MarkerSources.KONGYING).collect { rows ->
+                    val origins = HashMap<Long, String>(rows.size)
+                    val counts = HashMap<String, Int>(4)
+                    for (row in rows) {
+                        origins[row.markerId] = row.origin
+                        counts[row.origin] = (counts[row.origin] ?: 0) + 1
+                    }
                     _snapshot.value = _snapshot.value.copy(
-                        collectedMarkerIds = ids.toHashSet(),
+                        collectedMarkerIds = origins.keys,
+                        markerOrigins = origins,
+                        progressOriginCounts = counts,
                         version = versionCounter.incrementAndGet()
-                    )
-                }
-            }
-            scope.launch {
-                database.progressDao().observeOriginCounts(MarkerSources.KONGYING).collect { rows ->
-                    _snapshot.value = _snapshot.value.copy(
-                        progressOriginCounts = rows.associate { it.origin to it.count }
                     )
                 }
             }

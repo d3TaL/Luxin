@@ -16,6 +16,12 @@ data class OriginCount(
     val count: Int
 )
 
+/** Row of `SELECT markerId, origin` over progress. */
+data class MarkerOriginRow(
+    val markerId: Long,
+    val origin: String
+)
+
 data class PresetWithItems(
     @Embedded val preset: FilterPresetEntity,
     @Relation(
@@ -32,6 +38,9 @@ interface ProgressDao {
 
     @Query("SELECT * FROM progress WHERE source = :source ORDER BY markerId ASC")
     suspend fun getAll(source: String = MarkerSources.KONGYING): List<ProgressEntity>
+
+    @Query("SELECT markerId, origin FROM progress WHERE source = :source")
+    fun observeMarkerOrigins(source: String = MarkerSources.KONGYING): Flow<List<MarkerOriginRow>>
 
     @Query("SELECT origin, COUNT(*) AS count FROM progress WHERE source = :source GROUP BY origin")
     fun observeOriginCounts(source: String = MarkerSources.KONGYING): Flow<List<OriginCount>>
