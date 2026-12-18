@@ -6,6 +6,7 @@ import io.github.d3tal.luxin.data.db.LocalizationSources
 import io.github.d3tal.luxin.data.db.LocalizedNameEntity
 import io.github.d3tal.luxin.data.db.MarkerSources
 import io.github.d3tal.luxin.data.db.ProgressEntity
+import io.github.d3tal.luxin.data.db.ProgressOrigins
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -40,7 +41,9 @@ enum class DetectedImportFormat(val label: String) {
 data class BackupProgressItem(
     val source: String = MarkerSources.KONGYING,
     val markerId: Long,
-    val collectedAt: Long = 0L
+    val collectedAt: Long = 0L,
+    /** Added in schema v2; absent in v1 backups → `manual`. */
+    val origin: String = ProgressOrigins.MANUAL
 )
 
 @Serializable
@@ -77,7 +80,8 @@ data class LuxinBackupPayload(
     val localizedNames: List<BackupLocalizedName> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        /** v2 (Stage 6A.1): progress items carry `origin`. v1 files are still accepted. */
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -179,7 +183,9 @@ object ProgressImportExport {
         val payload = LuxinBackupPayload(
             schemaVersion = LuxinBackupPayload.CURRENT_SCHEMA_VERSION,
             exportedAt = nowMs,
-            progress = progress.map { BackupProgressItem(it.source, it.markerId, it.collectedAt) },
+            progress = progress.map {
+                BackupProgressItem(it.source, it.markerId, it.collectedAt, ProgressOrigins.normalize(it.origin))
+            },
             hiddenMarkers = hiddenMarkers.map { BackupHiddenItem(it.source, it.markerId, it.hiddenAt) },
             presets = presets.map { (preset, itemIds) ->
                 BackupPreset(
@@ -277,7 +283,8 @@ object ProgressImportExport {
                     ProgressEntity(
                         source = item.source.ifBlank { MarkerSources.KONGYING },
                         markerId = item.markerId,
-                        collectedAt = if (item.collectedAt > 0L) item.collectedAt else nowMs
+                        collectedAt = if (item.collectedAt > 0L) item.collectedAt else nowMs,
+                        origin = ProgressOrigins.normalize(item.origin)
                     )
                 )
             }
@@ -418,7 +425,8 @@ object ProgressImportExport {
                     ProgressEntity(
                         source = MarkerSources.KONGYING,
                         markerId = id,
-                        collectedAt = timestamps[id] ?: nowMs
+                        collectedAt = timestamps[id] ?: nowMs,
+                        origin = ProgressOrigins.IMPORT_KONGYING
                     )
                 )
             }

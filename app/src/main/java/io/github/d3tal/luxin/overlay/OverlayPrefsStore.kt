@@ -21,6 +21,7 @@ object OverlayPrefsStore {
     private const val KEY_DEV_MODE = "developer_mode"
     private const val KEY_AUTO_LAUNCH = "auto_launch_genshin"
     private const val KEY_CARD_PLACEMENT = "marker_card_placement"
+    private const val KEY_APP_THEME = "app_theme_mode"
 
     private val _state = MutableStateFlow(OverlayPreferences())
     val state: StateFlow<OverlayPreferences> = _state.asStateFlow()
@@ -42,6 +43,9 @@ object OverlayPrefsStore {
                     ?: MarkerCardPlacement.BOTTOM_CENTER.name
             )
         }.getOrDefault(MarkerCardPlacement.BOTTOM_CENTER)
+        val themeMode = runCatching {
+            AppThemeMode.valueOf(prefs.getString(KEY_APP_THEME, AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name)
+        }.getOrDefault(AppThemeMode.SYSTEM)
         val loadedPrefs = OverlayPreferences(
             handleSide = side,
             handleYFraction = yFraction,
@@ -52,7 +56,8 @@ object OverlayPrefsStore {
             showCollectedDimmed = prefs.getBoolean(KEY_SHOW_COLLECTED, false),
             developerMode = prefs.getBoolean(KEY_DEV_MODE, false),
             autoLaunchGenshin = prefs.getBoolean(KEY_AUTO_LAUNCH, false),
-            markerCardPlacement = placement
+            markerCardPlacement = placement,
+            appThemeMode = themeMode
         )
         loaded = true
         _state.value = loadedPrefs
@@ -79,6 +84,7 @@ object OverlayPrefsStore {
             .putBoolean(KEY_DEV_MODE, updated.developerMode)
             .putBoolean(KEY_AUTO_LAUNCH, updated.autoLaunchGenshin)
             .putString(KEY_CARD_PLACEMENT, updated.markerCardPlacement.name)
+            .putString(KEY_APP_THEME, updated.appThemeMode.name)
             .apply()
         _state.value = updated
         return updated

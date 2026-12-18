@@ -137,6 +137,7 @@ class AppsampleProgressImporterTest {
         assertEquals(DetectedImportFormat.APPSAMPLE_COLLECTED, parsed.format)
         assertEquals(setOf(1001L, 1002L, 1003L, 2001L, 3001L, 3501L), parsed.progress.mapTo(HashSet()) { it.markerId })
         assertTrue(parsed.progress.all { it.collectedAt == 12_345L })
+        assertTrue(parsed.progress.all { it.origin == "import_appsample" })
 
         val stats = parsed.externalStats
         assertNotNull(stats)

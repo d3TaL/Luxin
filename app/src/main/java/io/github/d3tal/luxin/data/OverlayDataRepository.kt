@@ -8,6 +8,7 @@ import io.github.d3tal.luxin.data.db.LocalizedNameEntity
 import io.github.d3tal.luxin.data.db.LuxinDatabase
 import io.github.d3tal.luxin.data.db.MarkerSources
 import io.github.d3tal.luxin.data.db.ProgressEntity
+import io.github.d3tal.luxin.data.db.ProgressOrigins
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,8 +34,16 @@ data class OverlayDataSnapshot(
     val hiddenMarkerIds: Set<Long> = emptySet(),
     val presets: List<FilterPresetSummary> = emptyList(),
     val manualLocalizedNames: Map<Pair<String, Long>, String> = emptyMap(),
+    /** Progress row counts per `origin` (`manual`, `import_kongying`, `import_appsample`, …). */
+    val progressOriginCounts: Map<String, Int> = emptyMap(),
     val version: Long = 1L
 ) {
+    /** Number of collected marks that came from imports (any `import_*` origin). */
+    val importedProgressCount: Int
+        get() = progressOriginCounts.entries.sumOf { (origin, count) ->
+            if (ProgressOrigins.isImport(origin)) count else 0
+        }
+
     val activePresets: List<FilterPresetSummary>
         get() = presets.filter { it.enabled }
 
@@ -94,6 +103,13 @@ object OverlayDataRepository {
                 }
             }
             scope.launch {
+                database.progressDao().observeOriginCounts(MarkerSources.KONGYING).collect { rows ->
+                    _snapshot.value = _snapshot.value.copy(
+                        progressOriginCounts = rows.associate { it.origin to it.count }
+                    )
+                }
+            }
+            scope.launch {
                 database.hiddenMarkerDao().observeMarkerIds(MarkerSources.KONGYING).collect { ids ->
                     _snapshot.value = _snapshot.value.copy(
                         hiddenMarkerIds = ids.toHashSet(),
@@ -140,7 +156,9 @@ object OverlayDataRepository {
     suspend fun setMarkerCollected(context: Context, markerId: Long, collected: Boolean) = withContext(Dispatchers.IO) {
         val dao = requireDb(context).progressDao()
         if (collected) {
-            dao.upsertAll(listOf(ProgressEntity(MarkerSources.KONGYING, markerId, System.currentTimeMillis())))
+            dao.upsertAll(
+                listOf(ProgressEntity(MarkerSources.KONGYING, markerId, System.currentTimeMillis(), ProgressOrigins.MANUAL))
+            )
         } else {
             dao.delete(MarkerSources.KONGYING, markerId)
         }

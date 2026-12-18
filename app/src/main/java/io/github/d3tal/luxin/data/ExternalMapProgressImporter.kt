@@ -2,6 +2,7 @@ package io.github.d3tal.luxin.data
 
 import io.github.d3tal.luxin.data.db.MarkerSources
 import io.github.d3tal.luxin.data.db.ProgressEntity
+import io.github.d3tal.luxin.data.db.ProgressOrigins
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -98,6 +99,10 @@ data class ExternalMapImportStats(
  */
 interface ExternalMapProgressImporter {
     val format: DetectedImportFormat
+    /** Stable provider id; imported progress gets `origin = import_<providerId>`. */
+    val providerId: String
+    val origin: String
+        get() = ProgressOrigins.forProvider(providerId)
     fun canImport(root: JsonElement): Boolean
     fun parseAndMatch(
         root: JsonElement,
@@ -134,6 +139,7 @@ object ExternalMapImporters {
 object AppsampleProgressImporter : ExternalMapProgressImporter {
 
     override val format: DetectedImportFormat = DetectedImportFormat.APPSAMPLE_COLLECTED
+    override val providerId: String = "appsample"
 
     const val EXACT_MATCH_MAX_DIST: Double = 95.0
     const val FALLBACK_MATCH_MAX_DIST: Double = 45.0
@@ -465,7 +471,7 @@ object AppsampleProgressImporter : ExternalMapProgressImporter {
             )
             if (best != null) {
                 usedKongyingIds.add(best.id)
-                matchedEntities.add(ProgressEntity(MarkerSources.KONGYING, best.id, nowMs))
+                matchedEntities.add(ProgressEntity(MarkerSources.KONGYING, best.id, nowMs, origin))
                 matchedExact++
             } else {
                 pendingFallback.add(PendingFallback(entry, target, rule.group))
@@ -487,7 +493,7 @@ object AppsampleProgressImporter : ExternalMapProgressImporter {
                 )
                 if (best != null) {
                     usedKongyingIds.add(best.id)
-                    matchedEntities.add(ProgressEntity(MarkerSources.KONGYING, best.id, nowMs))
+                    matchedEntities.add(ProgressEntity(MarkerSources.KONGYING, best.id, nowMs, origin))
                     matchedFallback++
                     continue
                 }

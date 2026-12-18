@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
         FilterPresetItemEntity::class,
         LocalizedNameEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class LuxinDatabase : RoomDatabase() {
@@ -34,7 +34,7 @@ abstract class LuxinDatabase : RoomDatabase() {
                     context.applicationContext,
                     LuxinDatabase::class.java,
                     DB_NAME
-                ).build().also { instance = it }
+                ).addMigrations(*LuxinMigrations.ALL).build().also { instance = it }
             }
         }
     }

@@ -9,6 +9,42 @@ object MarkerSources {
     const val KONGYING = "kongying"
 }
 
+/**
+ * Where a progress mark came from (`progress.origin`, Room v2, Stage 6A.1).
+ * `manual` — marked by the user in the overlay/app; `import_<providerId>` — added by an importer.
+ */
+object ProgressOrigins {
+    const val MANUAL = "manual"
+    const val IMPORT_PREFIX = "import_"
+    const val IMPORT_KONGYING = "import_kongying"
+    const val IMPORT_APPSAMPLE = "import_appsample"
+
+    fun forProvider(providerId: String): String {
+        val clean = providerId.trim().lowercase().replace(Regex("[^a-z0-9_]+"), "_").trim('_')
+        return if (clean.isEmpty()) MANUAL else IMPORT_PREFIX + clean
+    }
+
+    fun isImport(origin: String): Boolean = origin.startsWith(IMPORT_PREFIX)
+
+    /** Sanitises an origin read from a backup file; unknown or blank values fall back to `manual`. */
+    fun normalize(raw: String?): String {
+        val value = raw?.trim()?.lowercase().orEmpty()
+        if (value == MANUAL) return MANUAL
+        if (value.startsWith(IMPORT_PREFIX) && value.length > IMPORT_PREFIX.length) {
+            return forProvider(value.removePrefix(IMPORT_PREFIX))
+        }
+        return MANUAL
+    }
+
+    /** Human-readable source label for UI ("Из импорта: AppSample"). */
+    fun label(origin: String): String = when (origin) {
+        MANUAL -> "Вручную"
+        IMPORT_KONGYING -> "Kongying"
+        IMPORT_APPSAMPLE -> "AppSample"
+        else -> origin.removePrefix(IMPORT_PREFIX).replaceFirstChar { it.uppercase() }
+    }
+}
+
 object LocalizedEntityTypes {
     const val ITEM = "item"
     const val ITEM_TYPE = "item_type"
@@ -30,7 +66,8 @@ object LocalizationSources {
 data class ProgressEntity(
     val source: String = MarkerSources.KONGYING,
     val markerId: Long,
-    val collectedAt: Long
+    val collectedAt: Long,
+    val origin: String = ProgressOrigins.MANUAL
 )
 
 /** Permanently hidden ("not interested") markers, keyed by (source, Kongying markerId). */

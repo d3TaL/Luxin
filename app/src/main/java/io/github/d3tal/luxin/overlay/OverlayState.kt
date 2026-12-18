@@ -41,6 +41,13 @@ enum class MarkerCardPlacement {
     NEAR_MARKER
 }
 
+/** App (not overlay) colour theme. The in-game overlay always stays dark translucent. */
+enum class AppThemeMode {
+    SYSTEM,
+    DARK,
+    LIGHT
+}
+
 data class OverlayPreferences(
     val handleSide: HandleSide = HandleSide.RIGHT,
     val handleYFraction: Float = DEFAULT_HANDLE_Y_FRACTION,
@@ -51,7 +58,8 @@ data class OverlayPreferences(
     val showCollectedDimmed: Boolean = false,
     val developerMode: Boolean = false,
     val autoLaunchGenshin: Boolean = false,
-    val markerCardPlacement: MarkerCardPlacement = MarkerCardPlacement.BOTTOM_CENTER
+    val markerCardPlacement: MarkerCardPlacement = MarkerCardPlacement.BOTTOM_CENTER,
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM
 ) {
     companion object {
         const val MIN_HANDLE_Y_FRACTION = 0.12f

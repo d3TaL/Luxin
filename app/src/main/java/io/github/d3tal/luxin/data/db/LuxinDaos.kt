@@ -10,6 +10,12 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+/** Row of `SELECT origin, COUNT(*)` over progress. */
+data class OriginCount(
+    val origin: String,
+    val count: Int
+)
+
 data class PresetWithItems(
     @Embedded val preset: FilterPresetEntity,
     @Relation(
@@ -26,6 +32,9 @@ interface ProgressDao {
 
     @Query("SELECT * FROM progress WHERE source = :source ORDER BY markerId ASC")
     suspend fun getAll(source: String = MarkerSources.KONGYING): List<ProgressEntity>
+
+    @Query("SELECT origin, COUNT(*) AS count FROM progress WHERE source = :source GROUP BY origin")
+    fun observeOriginCounts(source: String = MarkerSources.KONGYING): Flow<List<OriginCount>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ProgressEntity>)

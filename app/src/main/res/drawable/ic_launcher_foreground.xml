@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Luxin adaptive icon foreground: gold compass ring with a four-point star. 108dp canvas, art within the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft halo -->
+    <path
+        android:fillColor="#1FD3BC8E"
+        android:pathData="M54,26 a28,28 0 1,1 0,56 a28,28 0 1,1 0,-56 Z" />
+
+    <!-- Compass ring -->
+    <path
+        android:strokeColor="#D3BC8E"
+        android:strokeWidth="2"
+        android:fillColor="#00000000"
+        android:pathData="M54,33 a21,21 0 1,1 0,42 a21,21 0 1,1 0,-42 Z" />
+
+    <!-- Diagonal minor star -->
+    <path
+        android:fillColor="#8C7A55"
+        android:pathData="M54,54 L68.5,39.5 L57.5,54 L68.5,68.5 L54,57.5 L39.5,68.5 L50.5,54 L39.5,39.5 Z" />
+
+    <!-- Main four-point star -->
+    <path
+        android:fillColor="#ECD9A8"
+        android:pathData="M54,25 L58.5,49.5 L83,54 L58.5,58.5 L54,83 L49.5,58.5 L25,54 L49.5,49.5 Z" />
+
+    <!-- Shaded half of the star for a faceted look -->
+    <path
+        android:fillColor="#C2A46A"
+        android:pathData="M54,25 L58.5,49.5 L54,54 Z M83,54 L58.5,58.5 L54,54 Z M54,83 L49.5,58.5 L54,54 Z M25,54 L49.5,49.5 L54,54 Z" />
+
+    <!-- Core -->
+    <path
+        android:fillColor="#141319"
+        android:pathData="M54,50.5 a3.5,3.5 0 1,1 0,7 a3.5,3.5 0 1,1 0,-7 Z" />
+</vector>
