@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Map
@@ -72,6 +73,7 @@ import io.github.d3tal.luxin.data.db.ProgressOrigins
 import io.github.d3tal.luxin.ui.components.CountText
 import io.github.d3tal.luxin.ui.components.EmptyState
 import io.github.d3tal.luxin.ui.components.GoldProgressBar
+import io.github.d3tal.luxin.ui.components.IconBadge
 import io.github.d3tal.luxin.ui.components.LuxinCard
 import io.github.d3tal.luxin.ui.components.NavRow
 import io.github.d3tal.luxin.ui.components.ProgressLine
@@ -403,9 +405,15 @@ fun ProgressScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                Text(
+                    text = "Сторонние сервисы",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 NavRow(
                     title = "Импорт из Kongying",
-                    description = "Частичный импорт архива (Data_KYJG / Time_KYJG)",
+                    description = "Частичный импорт JSON-архива (Data_KYJG / Time_KYJG)",
                     icon = Icons.Default.CloudDownload,
                     onClick = { if (!isImporting) importLauncher.launch(importMimeTypes) }
                 ) {
@@ -417,62 +425,107 @@ fun ProgressScreen(
                 }
 
                 val directAppsampleModule = appsampleModule?.takeIf { it.supportsDirectImport }
-                NavRow(
-                    title = "Импорт из AppSample",
-                    description = when {
-                        !hasMarkersLoaded -> "Сначала синхронизируйте базу Kongying"
-                        directAppsampleModule != null -> "Прямой импорт прямо в приложении · модуль v${directAppsampleModule.versionName}"
-                        else -> "Из JSON-файла · установите модуль AppSample для импорта напрямую"
-                    },
-                    icon = Icons.Default.Map,
-                    onClick = {
-                        if (!hasMarkersLoaded) {
-                            Toast.makeText(context, "Сначала синхронизируйте базу Kongying в настройках", Toast.LENGTH_SHORT).show()
-                        } else if (!isImporting) {
-                            if (directAppsampleModule != null) {
-                                runCatching {
-                                    val launchIntent = LuxinModuleBridge.createAppsampleImportIntent(
-                                        module = directAppsampleModule,
-                                        darkTheme = darkTheme,
-                                        importMode = importMode
-                                    )
-                                    appsampleModuleLauncher.launch(launchIntent)
-                                }.onFailure { err ->
-                                    importErrorText = "Не удалось открыть модуль AppSample: ${err.message}"
-                                }
-                            } else {
-                                importLauncher.launch(importMimeTypes)
-                            }
-                        }
-                    }
-                ) {
-                    if (directAppsampleModule != null) {
-                        Surface(
-                            color = LuxinColors.extra.goldSubtleFill,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconBadge(Icons.Default.Map, size = 36)
+                        Spacer(Modifier.width(Spacing.m))
+                        Column(Modifier.weight(1f)) {
+                            Text("Импорт из AppSample", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Модуль",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp)
+                                text = when {
+                                    !hasMarkersLoaded -> "Сначала синхронизируйте базу Kongying"
+                                    directAppsampleModule != null -> "Выберите JSON-файл или откройте модуль (v${directAppsampleModule.versionName})"
+                                    else -> "Выберите JSON-файл или установите модуль AppSample"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Spacer(Modifier.width(Spacing.xs))
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
 
-                if (directAppsampleModule != null && hasMarkersLoaded) {
-                    TextButton(
-                        onClick = { if (!isImporting) importLauncher.launch(importMimeTypes) },
-                        contentPadding = PaddingValues(horizontal = Spacing.xs, vertical = 0.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.s)
                     ) {
-                        Text("Или выбрать JSON AppSample из файла")
+                        OutlinedButton(
+                            onClick = {
+                                if (!hasMarkersLoaded) {
+                                    Toast.makeText(context, "Сначала синхронизируйте базу Kongying в настройках", Toast.LENGTH_SHORT).show()
+                                } else if (!isImporting) {
+                                    importLauncher.launch(importMimeTypes)
+                                }
+                            },
+                            enabled = !isImporting && !isExporting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = Spacing.touch)
+                        ) {
+                            Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(Spacing.xs))
+                            Text("JSON-файл", maxLines = 1)
+                        }
+
+                        if (directAppsampleModule != null) {
+                            Button(
+                                onClick = {
+                                    if (!hasMarkersLoaded) {
+                                        Toast.makeText(context, "Сначала синхронизируйте базу Kongying в настройках", Toast.LENGTH_SHORT).show()
+                                    } else if (!isImporting) {
+                                        runCatching {
+                                            val launchIntent = LuxinModuleBridge.createAppsampleImportIntent(
+                                                module = directAppsampleModule,
+                                                darkTheme = darkTheme,
+                                                importMode = importMode
+                                            )
+                                            appsampleModuleLauncher.launch(launchIntent)
+                                        }.onFailure { err ->
+                                            importErrorText = "Не удалось открыть модуль AppSample: ${err.message}"
+                                        }
+                                    }
+                                },
+                                enabled = !isImporting && !isExporting,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = Spacing.touch)
+                            ) {
+                                Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(Spacing.xs))
+                                Text("Модуль", maxLines = 1)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    val msg = if (appsampleModule != null) {
+                                        "Установлена старая версия модуля AppSample — обновите APK"
+                                    } else {
+                                        "Модуль AppSample не установлен — установите APK Luxin-appsample-module"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = Spacing.touch)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Extension,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(Spacing.xs))
+                                Text(
+                                    text = "Модуль",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
 
