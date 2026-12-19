@@ -13,6 +13,7 @@ import io.github.d3tal.luxin.data.LuxinModuleBridge
 import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
+import io.github.d3tal.luxin.data.wish.WishRepository
 import io.github.d3tal.luxin.overlay.OverlayPrefsStore
 import io.github.d3tal.luxin.tracker.LiveTrackingStatus
 import io.github.d3tal.luxin.tracker.ReferencePackStore
@@ -59,6 +60,9 @@ object AppControllers {
     private val _appsampleModule = MutableStateFlow<LuxinModuleInfo?>(null)
     val appsampleModule: StateFlow<LuxinModuleInfo?> = _appsampleModule.asStateFlow()
 
+    private val _wishModule = MutableStateFlow<LuxinModuleInfo?>(null)
+    val wishModule: StateFlow<LuxinModuleInfo?> = _wishModule.asStateFlow()
+
     @Volatile
     private var started = false
 
@@ -70,6 +74,7 @@ object AppControllers {
         started = true
         OverlayPrefsStore.load(app)
         OverlayDataRepository.ensureStarted(app)
+        WishRepository.ensureStarted(app)
         MapIconRepository.preloadCatalogAsync(app)
         scope.launch {
             val restored = KongyingCatalogStore.restoreFromDiskCacheIfNeeded(app)
@@ -89,6 +94,7 @@ object AppControllers {
             notifications = notif
         )
         _appsampleModule.value = LuxinModuleBridge.detectAppsampleModule(context)
+        _wishModule.value = LuxinModuleBridge.detectWishModule(context)
     }
 
     private suspend fun loadInstalledPack(context: Context) {

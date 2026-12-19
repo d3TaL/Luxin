@@ -28,6 +28,42 @@ object AppsampleModuleContract {
     const val EXTRA_SOURCE_FORMAT = "luxin.extra.SOURCE_FORMAT"
 }
 
+/**
+ * Shared Intent protocol between Luxin and the external Wish URL exporter module
+ * (`io.github.d3tal.luxin.module.wish`). Mirrors `LuxinWishContract`.
+ */
+object WishModuleContract {
+    const val ACTION_FETCH_WISH_URL = "io.github.d3tal.luxin.module.ACTION_FETCH_WISH_URL"
+
+    const val META_MODULE_ID = "luxin.module.id"
+    const val META_PROTOCOL_VERSION = "luxin.module.protocol_version"
+    const val MODULE_ID = "wish_url"
+    const val PROTOCOL_VERSION = 1
+
+    const val EXTRA_PROTOCOL_VERSION = "luxin.extra.PROTOCOL_VERSION"
+    const val EXTRA_DARK_THEME = "luxin.extra.DARK_THEME"
+
+    const val EXTRA_WISH_URL = "luxin.extra.WISH_URL"
+    const val EXTRA_AUTHKEY = "luxin.extra.AUTHKEY"
+    const val EXTRA_AUTHKEY_VER = "luxin.extra.AUTHKEY_VER"
+    const val EXTRA_SIGN_TYPE = "luxin.extra.SIGN_TYPE"
+    const val EXTRA_GAME_BIZ = "luxin.extra.GAME_BIZ"
+    const val EXTRA_REGION = "luxin.extra.REGION"
+    const val EXTRA_LANG = "luxin.extra.LANG"
+    const val EXTRA_API_ENDPOINT = "luxin.extra.API_ENDPOINT"
+    const val EXTRA_SOURCE_METHOD = "luxin.extra.SOURCE_METHOD"
+    const val EXTRA_CAPTURED_AT_MS = "luxin.extra.CAPTURED_AT_MS"
+}
+
+data class WishModuleResult(
+    val wishUrl: String,
+    val apiEndpoint: String? = null,
+    val region: String? = null,
+    val gameBiz: String? = null,
+    val sourceMethod: String? = null,
+    val capturedAtMs: Long = 0L
+)
+
 data class LuxinModuleInfo(
     val packageName: String,
     val activityName: String,
@@ -39,7 +75,8 @@ data class LuxinModuleInfo(
     /** True when the installed module speaks the direct-result Luxin protocol (v1+). */
     val supportsDirectImport: Boolean
         get() = protocolVersion >= AppsampleModuleContract.PROTOCOL_VERSION ||
-            action == AppsampleModuleContract.ACTION_IMPORT_APPSAMPLE
+            action == AppsampleModuleContract.ACTION_IMPORT_APPSAMPLE ||
+            action == WishModuleContract.ACTION_FETCH_WISH_URL
 }
 
 object LuxinModuleBridge {
@@ -48,6 +85,11 @@ object LuxinModuleBridge {
         val pm = context.packageManager
         return resolveForAction(pm, AppsampleModuleContract.ACTION_IMPORT_APPSAMPLE)
             ?: resolveForAction(pm, AppsampleModuleContract.LEGACY_ACTION_EXPORT)
+    }
+
+    fun detectWishModule(context: Context): LuxinModuleInfo? {
+        val pm = context.packageManager
+        return resolveForAction(pm, WishModuleContract.ACTION_FETCH_WISH_URL)
     }
 
     private fun resolveForAction(pm: PackageManager, action: String): LuxinModuleInfo? {
@@ -97,6 +139,31 @@ object LuxinModuleBridge {
         putExtra(AppsampleModuleContract.EXTRA_PROTOCOL_VERSION, AppsampleModuleContract.PROTOCOL_VERSION)
         putExtra(AppsampleModuleContract.EXTRA_DARK_THEME, darkTheme)
         putExtra(AppsampleModuleContract.EXTRA_IMPORT_MODE, importMode.name)
+    }
+
+    fun createWishFetchIntent(
+        module: LuxinModuleInfo,
+        darkTheme: Boolean
+    ): Intent = Intent(module.action).apply {
+        component = ComponentName(module.packageName, module.activityName)
+        putExtra(WishModuleContract.EXTRA_PROTOCOL_VERSION, WishModuleContract.PROTOCOL_VERSION)
+        putExtra(WishModuleContract.EXTRA_DARK_THEME, darkTheme)
+    }
+
+    fun extractWishResult(resultData: Intent?): WishModuleResult? {
+        if (resultData == null) return null
+        val url = resultData.getStringExtra(WishModuleContract.EXTRA_WISH_URL)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return WishModuleResult(
+            wishUrl = url,
+            apiEndpoint = resultData.getStringExtra(WishModuleContract.EXTRA_API_ENDPOINT)?.takeIf { it.isNotBlank() },
+            region = resultData.getStringExtra(WishModuleContract.EXTRA_REGION)?.takeIf { it.isNotBlank() },
+            gameBiz = resultData.getStringExtra(WishModuleContract.EXTRA_GAME_BIZ)?.takeIf { it.isNotBlank() },
+            sourceMethod = resultData.getStringExtra(WishModuleContract.EXTRA_SOURCE_METHOD)?.takeIf { it.isNotBlank() },
+            capturedAtMs = resultData.getLongExtra(WishModuleContract.EXTRA_CAPTURED_AT_MS, 0L)
+        )
     }
 
     fun extractResultUri(resultData: Intent?): Uri? {

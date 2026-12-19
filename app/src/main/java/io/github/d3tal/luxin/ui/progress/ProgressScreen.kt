@@ -70,6 +70,8 @@ import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.data.db.ProgressOrigins
+import io.github.d3tal.luxin.data.wish.WishDataSnapshot
+import io.github.d3tal.luxin.data.wish.WishSyncUiState
 import io.github.d3tal.luxin.ui.components.CountText
 import io.github.d3tal.luxin.ui.components.EmptyState
 import io.github.d3tal.luxin.ui.components.GoldProgressBar
@@ -81,18 +83,29 @@ import io.github.d3tal.luxin.ui.components.ScreenHeader
 import io.github.d3tal.luxin.ui.components.SectionLabel
 import io.github.d3tal.luxin.ui.theme.LuxinColors
 import io.github.d3tal.luxin.ui.theme.Spacing
+import io.github.d3tal.luxin.ui.wishes.WishCounterContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class ProgressSubTab(val label: String) {
+    MAP("Карта"),
+    WISHES("Молитвы")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProgressScreen(
+    selectedSubTab: ProgressSubTab,
+    onSelectSubTab: (ProgressSubTab) -> Unit,
     progress: AppProgressSummary,
     activePresets: List<FilterPresetSummary>,
     hiddenCount: Int,
     hasMarkersLoaded: Boolean,
     appsampleModule: LuxinModuleInfo?,
+    wishSnapshot: WishDataSnapshot,
+    wishSyncState: WishSyncUiState,
+    wishModule: LuxinModuleInfo?,
     darkTheme: Boolean,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -188,19 +201,49 @@ fun ProgressScreen(
         arrayOf("application/zip", "application/json", "text/plain", "application/octet-stream", "*/*")
     }
 
-    LazyColumn(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = Spacing.l),
-        contentPadding = PaddingValues(bottom = Spacing.xxl),
-        verticalArrangement = Arrangement.spacedBy(Spacing.m)
+            .padding(horizontal = Spacing.l)
     ) {
-        item(key = "header") {
-            ScreenHeader(
-                title = "Прогресс",
-                subtitle = "Сводка по меткам, регионам и бэкап"
-            )
+        ScreenHeader(
+            title = "Прогресс",
+            subtitle = if (selectedSubTab == ProgressSubTab.MAP) {
+                "Сводка по меткам, регионам и бэкап"
+            } else {
+                "Счётчик молитв, гарант и Paimon.moe"
+            }
+        )
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.m)
+        ) {
+            ProgressSubTab.entries.forEachIndexed { idx, sub ->
+                SegmentedButton(
+                    selected = selectedSubTab == sub,
+                    onClick = { onSelectSubTab(sub) },
+                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = ProgressSubTab.entries.size),
+                    label = { Text(sub.label, maxLines = 1) }
+                )
+            }
         }
+
+        if (selectedSubTab == ProgressSubTab.WISHES) {
+            WishCounterContent(
+                wishSnapshot = wishSnapshot,
+                syncState = wishSyncState,
+                wishModule = wishModule,
+                darkTheme = darkTheme,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = Spacing.xxl),
+                verticalArrangement = Arrangement.spacedBy(Spacing.m)
+            ) {
 
         // Top summary card
         item(key = "summary") {
@@ -572,6 +615,8 @@ fun ProgressScreen(
                         Text("Вернуть скрытые метки ($hiddenCount)")
                     }
                 }
+            }
+        }
             }
         }
     }

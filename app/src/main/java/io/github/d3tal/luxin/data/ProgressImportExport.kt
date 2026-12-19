@@ -7,6 +7,9 @@ import io.github.d3tal.luxin.data.db.LocalizedNameEntity
 import io.github.d3tal.luxin.data.db.MarkerSources
 import io.github.d3tal.luxin.data.db.ProgressEntity
 import io.github.d3tal.luxin.data.db.ProgressOrigins
+import io.github.d3tal.luxin.data.db.WishAccountEntity
+import io.github.d3tal.luxin.data.db.WishRecordEntity
+import io.github.d3tal.luxin.data.db.WishRecordSources
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -71,16 +74,43 @@ data class BackupLocalizedName(
 )
 
 @Serializable
+data class BackupWishAccount(
+    val uid: String,
+    val label: String = "",
+    val serverTimeZoneOffset: Int = 8,
+    val lastSyncedAt: Long = 0L
+)
+
+@Serializable
+data class BackupWishRecord(
+    val uid: String,
+    val recordId: String,
+    val bannerGroup: String,
+    val rawGachaType: String = "",
+    val itemKey: String = "",
+    val nameRu: String = "",
+    val nameEn: String = "",
+    val itemType: String = "weapon",
+    val rarity: Int = 3,
+    val time: String = "",
+    val orderInBatch: Int = 0,
+    val source: String = WishRecordSources.LUXIN_BACKUP,
+    val hasRealId: Boolean = true
+)
+
+@Serializable
 data class LuxinBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAt: Long = 0L,
     val progress: List<BackupProgressItem> = emptyList(),
     val hiddenMarkers: List<BackupHiddenItem> = emptyList(),
     val presets: List<BackupPreset> = emptyList(),
-    val localizedNames: List<BackupLocalizedName> = emptyList()
+    val localizedNames: List<BackupLocalizedName> = emptyList(),
+    val wishAccounts: List<BackupWishAccount> = emptyList(),
+    val wishRecords: List<BackupWishRecord> = emptyList()
 ) {
     companion object {
-        /** v2 (Stage 6A.1): progress items carry `origin`. v1 files are still accepted. */
+        /** v2 (Stage 6A.1): progress items carry `origin` (plus optional wish history). v1 files are still accepted. */
         const val CURRENT_SCHEMA_VERSION = 2
     }
 }
@@ -94,7 +124,9 @@ data class ParsedImportPayload(
     val unknownIdCount: Int,
     val skippedFieldsCount: Int,
     val knownIdsChecked: Boolean,
-    val externalStats: ExternalMapImportStats? = null
+    val externalStats: ExternalMapImportStats? = null,
+    val wishAccounts: List<WishAccountEntity> = emptyList(),
+    val wishRecords: List<WishRecordEntity> = emptyList()
 )
 
 data class ImportReport(
@@ -107,6 +139,7 @@ data class ImportReport(
     val importedHiddenCount: Int = 0,
     val importedPresetsCount: Int = 0,
     val importedNamesCount: Int = 0,
+    val importedWishesCount: Int = 0,
     val knownIdsChecked: Boolean = false,
     val externalStats: ExternalMapImportStats? = null
 ) {
@@ -144,6 +177,7 @@ data class ImportReport(
         if (importedHiddenCount > 0) append(", скрытых $importedHiddenCount")
         if (importedPresetsCount > 0) append(", пресетов $importedPresetsCount")
         if (importedNamesCount > 0) append(", названий $importedNamesCount")
+        if (importedWishesCount > 0) append(", молитв $importedWishesCount")
         if (!knownIdsChecked) append(" (база меток не загружена — проверка ID пропущена)")
     }
 }
@@ -168,7 +202,8 @@ object ProgressImportExport {
     }
 
     private val luxinKnownTopKeys = setOf(
-        "schemaVersion", "exportedAt", "progress", "hiddenMarkers", "presets", "localizedNames"
+        "schemaVersion", "exportedAt", "progress", "hiddenMarkers", "presets", "localizedNames",
+        "wishAccounts", "wishRecords"
     )
 
     private val kongyingRecognizedKeys = setOf("Data_KYJG", "Time_KYJG", "markerIds", "marked", "markers", "collected")
@@ -178,7 +213,9 @@ object ProgressImportExport {
         hiddenMarkers: List<HiddenMarkerEntity>,
         presets: List<Pair<FilterPresetEntity, List<Long>>>,
         localizedNames: List<LocalizedNameEntity>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        wishAccounts: List<WishAccountEntity> = emptyList(),
+        wishRecords: List<WishRecordEntity> = emptyList()
     ): String {
         val payload = LuxinBackupPayload(
             schemaVersion = LuxinBackupPayload.CURRENT_SCHEMA_VERSION,
@@ -197,6 +234,26 @@ object ProgressImportExport {
             },
             localizedNames = localizedNames.map {
                 BackupLocalizedName(it.entityType, it.kongyingId, it.locale, it.name, it.source)
+            },
+            wishAccounts = wishAccounts.map {
+                BackupWishAccount(it.uid, it.label, it.serverTimeZoneOffset, it.lastSyncedAt)
+            },
+            wishRecords = wishRecords.map {
+                BackupWishRecord(
+                    uid = it.uid,
+                    recordId = it.recordId,
+                    bannerGroup = it.bannerGroup,
+                    rawGachaType = it.rawGachaType,
+                    itemKey = it.itemKey,
+                    nameRu = it.nameRu,
+                    nameEn = it.nameEn,
+                    itemType = it.itemType,
+                    rarity = it.rarity,
+                    time = it.time,
+                    orderInBatch = it.orderInBatch,
+                    source = it.source,
+                    hasRealId = it.hasRealId
+                )
             }
         )
         return prettyJson.encodeToString(payload)
@@ -329,6 +386,30 @@ object ProgressImportExport {
                 )
             }
 
+        val validWishAccounts = payload.wishAccounts
+            .filter { it.uid.isNotBlank() }
+            .map { WishAccountEntity(it.uid.trim(), it.label, it.serverTimeZoneOffset, it.lastSyncedAt) }
+
+        val validWishRecords = payload.wishRecords
+            .filter { it.uid.isNotBlank() && it.recordId.isNotBlank() && it.time.isNotBlank() }
+            .map {
+                WishRecordEntity(
+                    uid = it.uid.trim(),
+                    recordId = it.recordId.trim(),
+                    bannerGroup = it.bannerGroup,
+                    rawGachaType = it.rawGachaType.ifBlank { it.bannerGroup },
+                    itemKey = it.itemKey,
+                    nameRu = it.nameRu,
+                    nameEn = it.nameEn,
+                    itemType = it.itemType,
+                    rarity = it.rarity.coerceIn(3, 5),
+                    time = it.time,
+                    orderInBatch = it.orderInBatch,
+                    source = it.source.ifBlank { WishRecordSources.LUXIN_BACKUP },
+                    hasRealId = it.hasRealId
+                )
+            }
+
         return ParsedImportPayload(
             format = DetectedImportFormat.LUXIN_BACKUP,
             progress = validProgress,
@@ -337,7 +418,9 @@ object ProgressImportExport {
             localizedNames = validNames,
             unknownIdCount = unknownIds,
             skippedFieldsCount = skippedFields,
-            knownIdsChecked = checkKnown
+            knownIdsChecked = checkKnown,
+            wishAccounts = validWishAccounts,
+            wishRecords = validWishRecords
         )
     }
 

@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.d3tal.luxin.data.FilterPresetSummary
+import io.github.d3tal.luxin.data.wish.AccountWishSummary
+import io.github.d3tal.luxin.data.wish.WishBannerGroup
 import io.github.d3tal.luxin.tracker.LiveTrackingState
 import io.github.d3tal.luxin.ui.PermissionState
 import io.github.d3tal.luxin.ui.ReferencePackState
@@ -62,6 +64,8 @@ import io.github.d3tal.luxin.ui.components.StatusDot
 import io.github.d3tal.luxin.ui.progress.AppProgressSummary
 import io.github.d3tal.luxin.ui.theme.LuxinColors
 import io.github.d3tal.luxin.ui.theme.Spacing
+import io.github.d3tal.luxin.ui.wishes.WishPityBar
+import io.github.d3tal.luxin.ui.wishes.wishFiveStarColor
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,6 +80,7 @@ fun HomeScreen(
     liveTracking: LiveTrackingState,
     presets: List<FilterPresetSummary>,
     progress: AppProgressSummary,
+    wishSummary: AccountWishSummary,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSyncKongying: () -> Unit,
@@ -83,6 +88,7 @@ fun HomeScreen(
     onTogglePreset: (Long) -> Unit,
     onOpenPresets: () -> Unit,
     onOpenProgress: () -> Unit,
+    onOpenWishes: () -> Unit,
     onStartSession: () -> Unit,
     onStopAll: () -> Unit,
     modifier: Modifier = Modifier
@@ -282,53 +288,135 @@ fun HomeScreen(
                 }
             }
 
-            // Mini overall progress summary
-            SectionLabel("Прогресс")
-            LuxinCard(onClick = onOpenProgress) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+            // Summary indicators: Map Progress + Wishes Pity side-by-side
+            SectionLabel("Сводка")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.m)
+            ) {
+                // Map exploration progress card
+                LuxinCard(
+                    onClick = onOpenProgress,
+                    contentPadding = 14,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        val pct = if (progress.totalMarkers > 0) {
-                            (progress.totalCollected * 100f / progress.totalMarkers)
-                        } else 0f
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.s)
-                        ) {
-                            Text(
-                                text = "${progress.totalCollected}",
-                                style = MaterialTheme.typography.displaySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (progress.totalMarkers > 0) {
-                                    "из ${progress.totalMarkers} (${"%.1f".format(pct)}%)"
-                                } else {
-                                    "собрано"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 4.dp)
-                            )
-                        }
-                        if (progress.importedCount > 0) {
-                            Text(
-                                text = "В том числе из импорта: ${progress.importedCount}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Карта",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Открыть прогресс карты",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Открыть прогресс",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    val pct = if (progress.totalMarkers > 0) {
+                        progress.totalCollected * 100f / progress.totalMarkers
+                    } else 0f
+                    Text(
+                        text = "${progress.totalCollected}",
+                        style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (progress.totalMarkers > 0) {
+                            "${"%.1f".format(pct)}% · из ${progress.totalMarkers}"
+                        } else {
+                            "собрано"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    GoldProgressBar(
+                        fraction = if (progress.totalMarkers > 0) {
+                            progress.totalCollected.toFloat() / progress.totalMarkers
+                        } else 0f,
+                        height = 6
                     )
                 }
-                if (progress.totalMarkers > 0) {
-                    GoldProgressBar(progress.totalCollected.toFloat() / progress.totalMarkers)
+
+                // Wish counter pity card
+                val charStats = wishSummary.characterEvent
+                val weapStats = wishSummary.weaponEvent
+                val showBanner = if (charStats.totalPulls > 0 || !wishSummary.hasData) charStats else weapStats
+                val wishSubtitle: Pair<String, Color> = when {
+                    !wishSummary.hasData -> "Добавить историю" to MaterialTheme.colorScheme.onSurfaceVariant
+                    showBanner.isSoftPity -> "Софт-гарант" to LuxinColors.extra.warning
+                    showBanner.banner == WishBannerGroup.CHARACTER_EVENT && showBanner.nextGuaranteed ->
+                        "100% гарант" to wishFiveStarColor()
+                    showBanner.banner == WishBannerGroup.CHARACTER_EVENT ->
+                        "50/50 · всего ${wishSummary.totalPulls}" to MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> "${showBanner.banner.shortTitle} · ${wishSummary.totalPulls}" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                LuxinCard(
+                    onClick = onOpenWishes,
+                    contentPadding = 14,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Молитвы",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Открыть счётчик молитв",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (wishSummary.hasData) "${showBanner.pity5}" else "—",
+                            style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (wishSummary.hasData && showBanner.isSoftPity) {
+                                LuxinColors.extra.warning
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "/${showBanner.banner.hardPity5}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = wishSubtitle.first,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = wishSubtitle.second,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    WishPityBar(
+                        pity = if (wishSummary.hasData) showBanner.pity5 else 0,
+                        softPity = showBanner.banner.softPity5,
+                        hardPity = showBanner.banner.hardPity5,
+                        height = 6
+                    )
                 }
             }
 

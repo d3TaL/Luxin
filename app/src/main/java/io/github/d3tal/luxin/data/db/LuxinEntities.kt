@@ -125,3 +125,54 @@ data class LocalizedNameEntity(
     val name: String,
     val source: String = LocalizationSources.MANUAL
 )
+
+object WishRecordSources {
+    const val API = "api"
+    const val PAIMON_XLSX = "paimon_xlsx"
+    const val PAIMON_JSON = "paimon_json"
+    const val UIGF = "uigf"
+    const val LUXIN_BACKUP = "luxin_backup"
+}
+
+/** Genshin account bucket for Wish Counter records (keyed by UID or `"imported"`). */
+@Entity(tableName = "wish_accounts")
+data class WishAccountEntity(
+    @PrimaryKey val uid: String,
+    val label: String = "",
+    val serverTimeZoneOffset: Int = 8,
+    val lastSyncedAt: Long = 0L
+)
+
+/** Single Wish pull record stored locally for pity, 50/50 stats and Paimon.moe export. */
+@Entity(
+    tableName = "wish_records",
+    primaryKeys = ["uid", "recordId"],
+    indices = [
+        Index(
+            value = ["uid", "bannerGroup", "time", "recordId"],
+            name = "index_wish_records_uid_bannerGroup_time_recordId"
+        )
+    ]
+)
+data class WishRecordEntity(
+    val uid: String,
+    val recordId: String,
+    /** Normalized banner group: 301 (Character Event incl. 400), 302 (Weapon), 200 (Standard), 500 (Chronicled), 100 (Beginners). */
+    val bannerGroup: String,
+    /** Original gacha_type from HoYoverse / UIGF (e.g. 301 vs 400). */
+    val rawGachaType: String,
+    /** Canonical slug matching Paimon.moe item code (e.g. "furina", "favonius_sword"). */
+    val itemKey: String,
+    val nameRu: String,
+    val nameEn: String,
+    /** "character" or "weapon". */
+    val itemType: String,
+    val rarity: Int,
+    /** Server-timezone timestamp string "yyyy-MM-dd HH:mm:ss". */
+    val time: String,
+    /** 0-based order among pulls sharing the exact same [time] (e.g. 10-pull batch). */
+    val orderInBatch: Int = 0,
+    val source: String = WishRecordSources.API,
+    /** True if [recordId] is a real HoYoverse pull ID; false for synthetic Excel import IDs. */
+    val hasRealId: Boolean = true
+)

@@ -73,9 +73,11 @@ fun SettingsScreen(
     isTrackingActive: Boolean,
     appVersionName: String,
     appsampleModule: LuxinModuleInfo?,
+    wishModule: LuxinModuleInfo?,
     onSyncKongying: () -> Unit,
     onImportPack: () -> Unit,
     onOpenProgress: () -> Unit,
+    onOpenWishes: () -> Unit,
     onOpenDeveloper: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -341,6 +343,37 @@ fun SettingsScreen(
             ) {
                 StatusDot(dotColor)
                 if (directReady) {
+                    Spacer(Modifier.width(Spacing.s))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            val wishInstalled = wishModule != null
+            val wishReady = wishModule?.supportsDirectImport == true
+            val wishDotColor = when {
+                wishReady -> LuxinColors.extra.success
+                wishInstalled -> LuxinColors.extra.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val wishSubtitle = when {
+                wishReady -> "Установлен · загрузка истории доступна в разделе «Молитвы»"
+                wishInstalled -> "Требуется обновление модуля"
+                else -> "Не установлен · позволяет загружать историю молитв прямо из игры"
+            }
+            NavRow(
+                title = "Модуль молитв",
+                description = wishSubtitle,
+                icon = Icons.Default.Extension,
+                onClick = { if (wishReady) onOpenWishes() }
+            ) {
+                StatusDot(wishDotColor)
+                if (wishReady) {
                     Spacer(Modifier.width(Spacing.s))
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

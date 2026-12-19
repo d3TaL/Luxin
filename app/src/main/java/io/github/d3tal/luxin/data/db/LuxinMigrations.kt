@@ -32,5 +32,38 @@ object LuxinMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2)
+    /** v2 → v3: add `wish_accounts` and `wish_records` tables for the Wish Counter. */
+    val MIGRATION_2_3_STATEMENTS: List<String> = listOf(
+        "CREATE TABLE IF NOT EXISTS `wish_accounts` (" +
+            "`uid` TEXT NOT NULL, " +
+            "`label` TEXT NOT NULL, " +
+            "`serverTimeZoneOffset` INTEGER NOT NULL, " +
+            "`lastSyncedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`uid`))",
+        "CREATE TABLE IF NOT EXISTS `wish_records` (" +
+            "`uid` TEXT NOT NULL, " +
+            "`recordId` TEXT NOT NULL, " +
+            "`bannerGroup` TEXT NOT NULL, " +
+            "`rawGachaType` TEXT NOT NULL, " +
+            "`itemKey` TEXT NOT NULL, " +
+            "`nameRu` TEXT NOT NULL, " +
+            "`nameEn` TEXT NOT NULL, " +
+            "`itemType` TEXT NOT NULL, " +
+            "`rarity` INTEGER NOT NULL, " +
+            "`time` TEXT NOT NULL, " +
+            "`orderInBatch` INTEGER NOT NULL, " +
+            "`source` TEXT NOT NULL, " +
+            "`hasRealId` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`uid`, `recordId`))",
+        "CREATE INDEX IF NOT EXISTS `index_wish_records_uid_bannerGroup_time_recordId` " +
+            "ON `wish_records` (`uid`, `bannerGroup`, `time`, `recordId`)"
+    )
+
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            for (sql in MIGRATION_2_3_STATEMENTS) db.execSQL(sql)
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 }

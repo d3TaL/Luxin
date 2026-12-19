@@ -154,3 +154,66 @@ interface LocalizedNameDao {
     @Query("DELETE FROM localized_names WHERE source = :source")
     suspend fun clearBySource(source: String)
 }
+
+@Dao
+interface WishDao {
+    @Query("SELECT * FROM wish_accounts ORDER BY lastSyncedAt DESC, uid ASC")
+    fun observeAccounts(): Flow<List<WishAccountEntity>>
+
+    @Query("SELECT * FROM wish_accounts ORDER BY lastSyncedAt DESC, uid ASC")
+    suspend fun getAllAccounts(): List<WishAccountEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAccount(account: WishAccountEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAccounts(accounts: List<WishAccountEntity>)
+
+    @Query("DELETE FROM wish_accounts WHERE uid = :uid")
+    suspend fun deleteAccount(uid: String)
+
+    @Query("DELETE FROM wish_accounts")
+    suspend fun clearAllAccounts()
+
+    @Query("SELECT * FROM wish_records ORDER BY time ASC, orderInBatch ASC, recordId ASC")
+    fun observeAllRecords(): Flow<List<WishRecordEntity>>
+
+    @Query("SELECT * FROM wish_records ORDER BY time ASC, orderInBatch ASC, recordId ASC")
+    suspend fun getAllRecords(): List<WishRecordEntity>
+
+    @Query("SELECT * FROM wish_records WHERE uid = :uid ORDER BY time ASC, orderInBatch ASC, recordId ASC")
+    suspend fun getRecordsForUid(uid: String): List<WishRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecords(records: List<WishRecordEntity>)
+
+    @Query("DELETE FROM wish_records WHERE uid = :uid AND recordId IN (:recordIds)")
+    suspend fun deleteRecordsByIds(uid: String, recordIds: List<String>)
+
+    @Query("DELETE FROM wish_records WHERE uid = :uid")
+    suspend fun clearRecordsForUid(uid: String)
+
+    @Query("DELETE FROM wish_records")
+    suspend fun clearAllRecords()
+
+    @Transaction
+    suspend fun replaceUidRecords(account: WishAccountEntity, records: List<WishRecordEntity>) {
+        upsertAccount(account)
+        clearRecordsForUid(account.uid)
+        if (records.isNotEmpty()) upsertRecords(records)
+    }
+
+    @Transaction
+    suspend fun replaceAll(accounts: List<WishAccountEntity>, records: List<WishRecordEntity>) {
+        clearAllRecords()
+        clearAllAccounts()
+        if (accounts.isNotEmpty()) upsertAccounts(accounts)
+        if (records.isNotEmpty()) upsertRecords(records)
+    }
+
+    @Transaction
+    suspend fun deleteAccountWithRecords(uid: String) {
+        clearRecordsForUid(uid)
+        deleteAccount(uid)
+    }
+}

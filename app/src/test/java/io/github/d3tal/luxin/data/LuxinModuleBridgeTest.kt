@@ -40,4 +40,24 @@ class LuxinModuleBridgeTest {
         assertEquals(1, AppsampleModuleContract.PROTOCOL_VERSION)
         assertNull(LuxinModuleBridge.extractResultUri(null))
     }
+
+    @Test
+    fun `wish module contract matches luxin-wish-exporter protocol v1`() {
+        assertEquals("io.github.d3tal.luxin.module.ACTION_FETCH_WISH_URL", WishModuleContract.ACTION_FETCH_WISH_URL)
+        assertEquals("luxin.extra.WISH_URL", WishModuleContract.EXTRA_WISH_URL)
+        assertEquals("luxin.extra.API_ENDPOINT", WishModuleContract.EXTRA_API_ENDPOINT)
+        assertEquals("luxin.extra.DARK_THEME", WishModuleContract.EXTRA_DARK_THEME)
+        assertEquals(1, WishModuleContract.PROTOCOL_VERSION)
+        assertNull(LuxinModuleBridge.extractWishResult(null))
+
+        val wishMod = LuxinModuleInfo(
+            packageName = "io.github.d3tal.luxin.module.wish",
+            activityName = "io.github.d3tal.luxin.wish.MainActivity",
+            action = WishModuleContract.ACTION_FETCH_WISH_URL,
+            versionName = "0.1.0-luxin",
+            versionCode = 1L,
+            protocolVersion = 1
+        )
+        assertTrue(wishMod.supportsDirectImport)
+    }
 }

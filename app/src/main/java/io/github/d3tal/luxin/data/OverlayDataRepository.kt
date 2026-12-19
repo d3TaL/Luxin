@@ -318,7 +318,16 @@ object OverlayDataRepository {
             row.preset to row.items.map { it.kongyingItemId }
         }
         val manualNames = database.localizedNameDao().getBySource(LocalizationSources.MANUAL)
-        ProgressImportExport.encodeLuxinBackup(progress, hidden, presets, manualNames)
+        val wishAccounts = database.wishDao().getAllAccounts()
+        val wishRecords = database.wishDao().getAllRecords()
+        ProgressImportExport.encodeLuxinBackup(
+            progress = progress,
+            hiddenMarkers = hidden,
+            presets = presets,
+            localizedNames = manualNames,
+            wishAccounts = wishAccounts,
+            wishRecords = wishRecords
+        )
     }
 
     suspend fun importProgressJson(
@@ -375,6 +384,12 @@ object OverlayDataRepository {
                 if (parsed.localizedNames.isNotEmpty()) {
                     database.localizedNameDao().upsertAll(parsed.localizedNames)
                 }
+                if (parsed.wishAccounts.isNotEmpty()) {
+                    database.wishDao().upsertAccounts(parsed.wishAccounts)
+                }
+                if (parsed.wishRecords.isNotEmpty()) {
+                    database.wishDao().upsertRecords(parsed.wishRecords)
+                }
             }
             ImportMode.REPLACE -> {
                 database.progressDao().replaceAll(MarkerSources.KONGYING, parsed.progress)
@@ -397,6 +412,9 @@ object OverlayDataRepository {
                     if (parsed.localizedNames.isNotEmpty()) {
                         database.localizedNameDao().upsertAll(parsed.localizedNames)
                     }
+                    if (parsed.wishAccounts.isNotEmpty() || parsed.wishRecords.isNotEmpty()) {
+                        database.wishDao().replaceAll(parsed.wishAccounts, parsed.wishRecords)
+                    }
                 }
             }
         }
@@ -411,6 +429,7 @@ object OverlayDataRepository {
             importedHiddenCount = parsed.hiddenMarkers.size,
             importedPresetsCount = parsed.presets.size,
             importedNamesCount = parsed.localizedNames.size,
+            importedWishesCount = parsed.wishRecords.size,
             knownIdsChecked = parsed.knownIdsChecked,
             externalStats = parsed.externalStats
         )

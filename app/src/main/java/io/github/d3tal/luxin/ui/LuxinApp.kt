@@ -66,6 +66,7 @@ import io.github.d3tal.luxin.data.LocalizedNameResolver
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.data.db.LocalizedEntityTypes
+import io.github.d3tal.luxin.data.wish.WishRepository
 import io.github.d3tal.luxin.overlay.GenshinLauncher
 import io.github.d3tal.luxin.overlay.OverlayPrefsStore
 import io.github.d3tal.luxin.overlay.OverlayService
@@ -78,6 +79,7 @@ import io.github.d3tal.luxin.ui.presets.PresetsScreen
 import io.github.d3tal.luxin.ui.progress.AppProgressSummary
 import io.github.d3tal.luxin.ui.progress.ProgressScreen
 import io.github.d3tal.luxin.ui.progress.ProgressStatsCalculator
+import io.github.d3tal.luxin.ui.progress.ProgressSubTab
 import io.github.d3tal.luxin.ui.settings.SettingsScreen
 import io.github.d3tal.luxin.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.Dispatchers
@@ -104,12 +106,16 @@ fun LuxinApp(appVersionName: String) {
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var progressSubTab by rememberSaveable { mutableStateOf(ProgressSubTab.MAP) }
     var editorState by remember { mutableStateOf<PresetEditorState?>(null) }
     var showDeveloper by rememberSaveable { mutableStateOf(false) }
     var pendingFullSession by remember { mutableStateOf(true) }
 
     val permissions by AppControllers.permissions.collectAsStateWithLifecycle()
     val appsampleModule by AppControllers.appsampleModule.collectAsStateWithLifecycle()
+    val wishModule by AppControllers.wishModule.collectAsStateWithLifecycle()
+    val wishSnapshot by WishRepository.snapshot.collectAsStateWithLifecycle()
+    val wishSyncState by WishRepository.syncState.collectAsStateWithLifecycle()
     val pack by AppControllers.pack.collectAsStateWithLifecycle()
     val isKongyingSyncing by AppControllers.kongyingSyncing.collectAsStateWithLifecycle()
     val syncSummary by KongyingSyncManager.syncState.collectAsStateWithLifecycle()
@@ -309,6 +315,7 @@ fun LuxinApp(appVersionName: String) {
                 liveTracking = liveTracking,
                 presets = dataSnapshot.presets,
                 progress = progressSummary,
+                wishSummary = wishSnapshot.summary,
                 onRequestOverlayPermission = { openOverlayPermissionSettings(context) },
                 onRequestNotificationPermission = {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -319,7 +326,14 @@ fun LuxinApp(appVersionName: String) {
                     scope.launch { OverlayDataRepository.togglePresetEnabled(context, id) }
                 },
                 onOpenPresets = { currentTab = AppTab.PRESETS },
-                onOpenProgress = { currentTab = AppTab.PROGRESS },
+                onOpenProgress = {
+                    progressSubTab = ProgressSubTab.MAP
+                    currentTab = AppTab.PROGRESS
+                },
+                onOpenWishes = {
+                    progressSubTab = ProgressSubTab.WISHES
+                    currentTab = AppTab.PROGRESS
+                },
                 onStartSession = ::startFullSession,
                 onStopAll = ::stopAllSession,
                 modifier = contentModifier
@@ -374,11 +388,16 @@ fun LuxinApp(appVersionName: String) {
             )
 
             AppTab.PROGRESS -> ProgressScreen(
+                selectedSubTab = progressSubTab,
+                onSelectSubTab = { progressSubTab = it },
                 progress = progressSummary,
                 activePresets = dataSnapshot.activePresets,
                 hiddenCount = dataSnapshot.hiddenMarkerIds.size,
                 hasMarkersLoaded = allMarkers.isNotEmpty(),
                 appsampleModule = appsampleModule,
+                wishSnapshot = wishSnapshot,
+                wishSyncState = wishSyncState,
+                wishModule = wishModule,
                 darkTheme = darkTheme,
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 modifier = contentModifier
@@ -392,9 +411,17 @@ fun LuxinApp(appVersionName: String) {
                 isTrackingActive = liveTracking.enabled,
                 appVersionName = appVersionName,
                 appsampleModule = appsampleModule,
+                wishModule = wishModule,
                 onSyncKongying = { AppControllers.syncKongying(context) },
                 onImportPack = ::launchPackPicker,
-                onOpenProgress = { currentTab = AppTab.PROGRESS },
+                onOpenProgress = {
+                    progressSubTab = ProgressSubTab.MAP
+                    currentTab = AppTab.PROGRESS
+                },
+                onOpenWishes = {
+                    progressSubTab = ProgressSubTab.WISHES
+                    currentTab = AppTab.PROGRESS
+                },
                 onOpenDeveloper = { showDeveloper = true },
                 modifier = contentModifier
             )
