@@ -135,7 +135,7 @@ object KongyingMapSpaces {
         ),
         KongyingMapSpace(
             code = "ygss",
-            displayName = "Древняя священная гора",
+            displayName = "Древняя Священная гора",
             centerX = 3568.0,
             centerY = 6286.0,
             rawWidth = 12288,
@@ -146,7 +146,7 @@ object KongyingMapSpaces {
         ),
         KongyingMapSpace(
             code = "moon2",
-            displayName = "Серебряная луна",
+            displayName = "Морозная Луна",
             centerX = 3568.0,
             centerY = 6286.0,
             rawWidth = 17408,

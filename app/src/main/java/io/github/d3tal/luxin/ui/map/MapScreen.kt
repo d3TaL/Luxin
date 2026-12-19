@@ -410,11 +410,11 @@ fun MapScreen(
         selectedMarkerId?.let { KongyingMarkerStore.markerById(it) }
     }
 
-    val currentLayerLabel = remember(layerMode, layerCatalog, ruCatalog) {
+    val currentLayerLabel = remember(layerMode, layerCatalog, ruCatalog, space.code) {
         when (layerMode) {
             MapLayerMode.Surface -> "Поверхность"
             MapLayerMode.All -> "Все слои"
-            is MapLayerMode.Level -> layerCatalog.levelLabel(layerMode.levelId, ruCatalog)
+            is MapLayerMode.Level -> layerCatalog.levelLabel(layerMode.levelId, ruCatalog, space.code)
         }
     }
 
@@ -562,7 +562,7 @@ fun MapScreen(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.m)
                 ) {
                     Text(
-                        text = "База меток Kongying не загружена — отображаются только тайлы карты.",
+                        text = "База меток не загружена — отображается только карта.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
@@ -606,18 +606,20 @@ fun MapScreen(
             val origin = if (isCollected) markerOrigins[selectedMarker.id] ?: ProgressOrigins.MANUAL else null
             val item = itemsById[selectedMarker.itemId]
             val area = areasById[selectedMarker.areaId]
-            val title = if (item != null) {
-                LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
-            } else {
-                selectedMarker.title.ifBlank { "Метка #${selectedMarker.id}" }
-            }
+            val title = LocalizedNameResolver.resolveMarkerTitle(
+                record = selectedMarker,
+                item = item,
+                manualOverrides = manualOverrides,
+                ruCatalog = ruCatalog,
+                iconCatalog = iconCatalog
+            )
             val areaName = if (area != null) {
                 LocalizedNameResolver.resolveAreaName(area, manualOverrides, ruCatalog)
             } else {
                 space.displayName
             }
             val levelName = selectedMarker.levels.firstOrNull()?.let { lid ->
-                layerCatalog.levelLabel(lid, ruCatalog)
+                layerCatalog.levelLabel(lid, ruCatalog, space.code)
             } ?: if (selectedMarker.isUnderground) "Подземелье" else null
 
             MarkerDetailCard(
@@ -1041,7 +1043,6 @@ private fun MarkerDetailCard(
                         text = buildString {
                             append(areaName)
                             if (levelName != null) append(" · $levelName")
-                            append(" · #${marker.id}")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1258,7 +1259,7 @@ private fun LayerPickerSheetContent(
                 onClick = onSelectSurface
             )
             LayerOptionRow(
-                label = "Все слои (без фильтра)",
+                label = "Все слои",
                 selected = layerMode is MapLayerMode.All,
                 onClick = onSelectAll
             )
@@ -1283,7 +1284,7 @@ private fun LayerPickerSheetContent(
                 }
                 itemsIndexed(group.levels, key = { lIdx, it -> "near_l_${gIdx}_${lIdx}_${it.id}" }) { _, level ->
                     LayerOptionRow(
-                        label = catalog.levelLabel(level.id, ruCatalog),
+                        label = catalog.levelLabel(group, level, ruCatalog, stripGroupPrefix = true),
                         selected = (layerMode as? MapLayerMode.Level)?.levelId == level.id,
                         onClick = { onSelectLevel(level) }
                     )
@@ -1310,7 +1311,7 @@ private fun LayerPickerSheetContent(
                 }
                 itemsIndexed(group.levels, key = { lIdx, it -> "oth_l_${gIdx}_${lIdx}_${it.id}" }) { _, level ->
                     LayerOptionRow(
-                        label = catalog.levelLabel(level.id, ruCatalog),
+                        label = catalog.levelLabel(group, level, ruCatalog, stripGroupPrefix = true),
                         selected = (layerMode as? MapLayerMode.Level)?.levelId == level.id,
                         onClick = { onSelectLevel(level) }
                     )

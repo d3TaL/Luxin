@@ -74,7 +74,6 @@ fun HomeScreen(
     isOverlayActive: Boolean,
     isCaptureActive: Boolean,
     liveTracking: LiveTrackingState,
-    autoLaunchGenshin: Boolean,
     presets: List<FilterPresetSummary>,
     progress: AppProgressSummary,
     onRequestOverlayPermission: () -> Unit,
@@ -96,10 +95,10 @@ fun HomeScreen(
     val hasMissingItems = missingOverlay || missingNotifications || missingKongying || missingPack
 
     val (statusLabel, statusColor) = when {
-        liveTracking.status == "error" -> (liveTracking.message.ifBlank { "Ошибка трекера" }) to MaterialTheme.colorScheme.error
-        liveTracking.enabled && liveTracking.status == "loading" -> "Загрузка эталонов…" to LuxinColors.extra.warning
-        liveTracking.enabled -> "Трекер активен" to LuxinColors.extra.success
-        isCaptureActive || isOverlayActive -> "Захват активен" to LuxinColors.extra.success
+        liveTracking.status == "error" -> (liveTracking.message.ifBlank { "Ошибка" }) to MaterialTheme.colorScheme.error
+        liveTracking.enabled && liveTracking.status == "loading" -> "Подготовка…" to LuxinColors.extra.warning
+        liveTracking.enabled -> "Оверлей активен" to LuxinColors.extra.success
+        isCaptureActive || isOverlayActive -> "Оверлей активен" to LuxinColors.extra.success
         hasMissingItems -> "Требуется настройка" to LuxinColors.extra.warning
         else -> "Готов к запуску" to MaterialTheme.colorScheme.primary
     }
@@ -172,7 +171,7 @@ fun HomeScreen(
                         ChecklistRow(
                             icon = Icons.Default.Notifications,
                             title = "Уведомления",
-                            subtitle = "Для работы фонового захвата",
+                            subtitle = "Для работы оверлея в фоне",
                             actionLabel = "Разрешить",
                             onClick = onRequestNotificationPermission
                         )
@@ -181,7 +180,7 @@ fun HomeScreen(
                         dividerIfNeeded()
                         ChecklistRow(
                             icon = Icons.Default.CloudDownload,
-                            title = "База Kongying",
+                            title = "База меток",
                             subtitle = kongyingError ?: "Загрузите каталог меток и предметов",
                             actionLabel = if (isKongyingSyncing) null else "Скачать",
                             loading = isKongyingSyncing,
@@ -193,8 +192,8 @@ fun HomeScreen(
                         dividerIfNeeded()
                         ChecklistRow(
                             icon = Icons.Default.Map,
-                            title = "Пак эталонов",
-                            subtitle = pack.error ?: "Импортируйте ZIP для CV-трекера",
+                            title = "Эталоны карты",
+                            subtitle = pack.error ?: "Выберите архив для распознавания карты",
                             actionLabel = if (pack.importing) null else "Выбрать",
                             loading = pack.importing,
                             isError = pack.error != null,
@@ -371,19 +370,6 @@ fun HomeScreen(
                 Text(
                     text = if (isAnyActive) "Остановить всё" else "Запустить",
                     style = MaterialTheme.typography.titleMedium
-                )
-            }
-            if (!isAnyActive) {
-                val hint = buildList {
-                    add("захват")
-                    add("оверлей")
-                    if (pack.installed) add("трекер")
-                    if (autoLaunchGenshin) add("Genshin")
-                }.joinToString(" · ")
-                Text(
-                    text = "Откроет: $hint",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
                 )
             }
         }

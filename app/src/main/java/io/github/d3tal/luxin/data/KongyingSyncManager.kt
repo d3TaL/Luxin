@@ -80,20 +80,20 @@ object KongyingSyncManager {
 
     suspend fun syncMetadataAndSampleChunk(context: Context): SyncSummary = withContext(Dispatchers.IO) {
         try {
-            _syncState.value = _syncState.value.copy(status = "Получение гостевого OAuth токена...", error = null)
+            _syncState.value = _syncState.value.copy(status = "Подключение к серверу…", error = null)
             val token = fetchGuestToken()
 
-            _syncState.value = _syncState.value.copy(status = "Загрузка списка областей (areas)...")
+            _syncState.value = _syncState.value.copy(status = "Загрузка областей…")
             val areas = fetchAreas(token)
             KongyingCatalogStore.saveAreasCache(context, areas)
             val areaById = areas.associateBy { it.id }
 
-            _syncState.value = _syncState.value.copy(status = "Загрузка индекса предметов (items MD5)...")
+            _syncState.value = _syncState.value.copy(status = "Загрузка списка предметов…")
             val itemMd5s = fetchMd5List(token, "/api/item_doc/list_page_bin_md5")
             val allItems = mutableListOf<KongyingItem>()
             for ((idx, entry) in itemMd5s.withIndex()) {
                 _syncState.value = _syncState.value.copy(
-                    status = "Загрузка чанка предметов ${idx + 1}/${itemMd5s.size}..."
+                    status = "Загрузка предметов (${idx + 1}/${itemMd5s.size})…"
                 )
                 val chunkBytes = fetchAndCacheGzipChunk(
                     context, token, "items_${entry.md5}.bin", "/api/item_doc/list_page_bin/${entry.md5}"
@@ -106,14 +106,14 @@ object KongyingSyncManager {
             KongyingCatalogStore.update(areas, dedupItems)
             OverlayDataRepository.seedStarterPresetsIfEmpty(context, dedupItems)
 
-            _syncState.value = _syncState.value.copy(status = "Загрузка индекса меток (markers MD5)...")
+            _syncState.value = _syncState.value.copy(status = "Загрузка списка меток…")
             val markerMd5s = fetchMd5List(token, "/api/marker_doc/list_page_bin_md5")
 
             // Загружаем ВСЕ чанки меток (ранее только первый и последний из 46).
             val parsedRecords = mutableListOf<LocalMarkerRecord>()
             for ((idx, entry) in markerMd5s.withIndex()) {
                 _syncState.value = _syncState.value.copy(
-                    status = "Загрузка и разбор чанка меток ${idx + 1}/${markerMd5s.size}..."
+                    status = "Загрузка меток (${idx + 1}/${markerMd5s.size})…"
                 )
                 val chunkBytes = fetchAndCacheGzipChunk(
                     context, token, "markers_${entry.md5}.bin", "/api/marker_doc/list_page_bin/${entry.md5}"
@@ -130,7 +130,7 @@ object KongyingSyncManager {
 
             val undergroundCount = parsedRecords.count { it.isUnderground || it.levels.isNotEmpty() }
             val result = SyncSummary(
-                status = "Синхронизировано (кэш обновлён)",
+                status = "База обновлена",
                 areaCount = areas.size,
                 itemCount = allItems.size,
                 markerChunksTotal = markerMd5s.size,
@@ -143,7 +143,7 @@ object KongyingSyncManager {
             e.printStackTrace()
             val failed = _syncState.value.copy(
                 status = "Ошибка синхронизации",
-                error = "${e.javaClass.simpleName}: ${e.message}"
+                error = e.message?.takeIf { it.isNotBlank() } ?: "Не удалось загрузить данные"
             )
             _syncState.value = failed
             failed

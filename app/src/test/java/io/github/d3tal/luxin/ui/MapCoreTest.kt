@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.floor
 
 /** Stage 6A.2: MapCompose tile/coordinate alignment, layer catalog parsing and marker filtering. */
@@ -127,6 +128,37 @@ class MapCoreTest {
 
         assertEquals(1, catalog.groupsNear("twt702", 0.0, 0.0, radius = 500.0).size)
         assertEquals(0, catalog.groupsNear("twt702", 5000.0, 5000.0, radius = 500.0).size)
+    }
+
+    @Test
+    fun `bundled webapp json groups and levels all resolve to Russian without CJK`() {
+        fun asset(rel: String): File = listOf(
+            File("src/main/assets/$rel"),
+            File("app/src/main/assets/$rel")
+        ).first { it.isFile }
+
+        val webapp = KongyingLayerCatalog.parseWebappJson(asset("kongying_webapp.json").readText(Charsets.UTF_8))
+        val ru = RuLocalizationCatalog.parse(asset("map_icons/kongying_ru_names.json").readText(Charsets.UTF_8))
+        val cjk = Regex("[\\u4e00-\\u9fff]")
+
+        var groupCount = 0
+        var levelCount = 0
+        for ((space, groups) in webapp.groupsBySpace) {
+            for (group in groups) {
+                groupCount++
+                val gLabel = webapp.groupLabel(group, ru)
+                assertFalse("Untranslated group $space:${group.id} -> $gLabel", cjk.containsMatchIn(gLabel))
+                for (level in group.levels) {
+                    levelCount++
+                    val lLabel = webapp.levelLabel(group, level, ru, stripGroupPrefix = true)
+                    assertFalse("Untranslated level $space:${group.id}:${level.id} -> $lLabel", cjk.containsMatchIn(lLabel))
+                    assertTrue("Empty level label for $space:${group.id}:${level.id}", lLabel.isNotBlank())
+                }
+            }
+        }
+        assertTrue("Expected > 100 groups, got $groupCount", groupCount > 100)
+        assertTrue("Expected > 300 levels, got $levelCount", levelCount > 300)
+        assertEquals("Морозная Луна", KongyingMapSpaces.findByCode("moon2")?.displayName)
     }
 
     @Test

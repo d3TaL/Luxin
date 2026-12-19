@@ -68,6 +68,7 @@ class OverlayStateMachineTest {
         assertTrue(ui.shouldShowMinimapMarkers)
         assertFalse(ui.shouldShowBigMapMarkers)
         assertTrue(ui.statusHeadline.contains("Поверхность"))
+        assertEquals("Тейват", ui.statusDetail)
     }
 
     @Test

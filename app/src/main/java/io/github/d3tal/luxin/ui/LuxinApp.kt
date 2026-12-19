@@ -200,8 +200,7 @@ fun LuxinApp(appVersionName: String) {
                         Toast.makeText(context, "Genshin Impact не найден на устройстве", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    val msg = if (shouldTrack) "Захват, оверлей и трекер запущены" else "Захват и оверлей запущены"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Оверлей запущен", Toast.LENGTH_SHORT).show()
                 }
             } else {
                 Toast.makeText(context, "Служба захвата запущена", Toast.LENGTH_SHORT).show()
@@ -308,7 +307,6 @@ fun LuxinApp(appVersionName: String) {
                 isOverlayActive = isOverlayActive,
                 isCaptureActive = isCaptureActive,
                 liveTracking = liveTracking,
-                autoLaunchGenshin = overlayPrefs.autoLaunchGenshin,
                 presets = dataSnapshot.presets,
                 progress = progressSummary,
                 onRequestOverlayPermission = { openOverlayPermissionSettings(context) },

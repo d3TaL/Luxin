@@ -404,7 +404,7 @@ fun PresetEditorScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Поиск (RU / EN / ZH / ID)") },
+                    placeholder = { Text("Поиск предметов и областей") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
@@ -588,23 +588,23 @@ fun PresetEditorScreen(
         var editedName by remember(target.item.id) { mutableStateOf(target.localizedName) }
         AlertDialog(
             onDismissRequest = { renamingItem = null },
-            title = { Text("Название предмета #${target.item.id}") },
+            title = { Text("Переименовать предмет") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     Text(
-                        text = "Оригинал Kongying: ${target.item.name}",
+                        text = "Оригинал: ${target.item.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = editedName,
                         onValueChange = { editedName = it },
-                        label = { Text("Отображаемое название (RU)") },
+                        label = { Text("Название") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Пустое поле сбросит ручной перевод. ID Kongying не меняется.",
+                        text = "Оставьте поле пустым, чтобы вернуть стандартное название.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -87,4 +87,47 @@ class LocalizedNameResolverTest {
             LocalizedNameResolver.resolveItemName(unknownWood, emptyMap(), ruCatalog, iconCatalog)
         )
     }
+
+    @Test
+    fun `every type_names entry has a Russian enToRu translation and previously missing items resolve directly`() {
+        val ruCatalog = RuLocalizationCatalog.parse(assetsFile("kongying_ru_names.json").readText(Charsets.UTF_8))
+        val typeNamesJson = assetsFile("type_names.json").readText(Charsets.UTF_8)
+        val iconCatalog = MapIconCatalog.parse(
+            typeNamesJson = typeNamesJson,
+            kongyingMapJson = assetsFile("kongying_icon_map.json").readText(Charsets.UTF_8)
+        )
+        val cjkRegex = Regex("[\\u4e00-\\u9fff]")
+
+        for ((key, enName) in iconCatalog.typeNames) {
+            val ru = ruCatalog.lookupEnToRu(enName)
+            assertTrue("Missing RU translation for $key ($enName)", !ru.isNullOrBlank())
+            assertTrue("CJK leaked into enToRu[$enName]=$ru", !cjkRegex.containsMatchIn(ru!!))
+        }
+
+        // Spot-check previously missing or mis-resolved items
+        assertEquals("Свирепый зверь", ruCatalog.lookupChsToRu("凶猛动物"))
+        assertEquals("Снежная гончая", ruCatalog.lookupChsToRu("雪地犬"))
+        assertEquals("Сланцевая черепаха", ruCatalog.lookupChsToRu("页岩龟"))
+        assertEquals("Деревянный ящик (Печать Анемо)", ruCatalog.lookupChsToRu("木匣（风之印）"))
+        assertEquals("Восстановление древних руин", ruCatalog.lookupChsToRu("修复古代遗迹"))
+        assertEquals("Разлом Области теней", ruCatalog.lookupChsToRu("影域的孔洞"))
+
+        // Marker fallback applies enToRu when item is missing from catalog
+        val fallbackMarker = LocalMarkerRecord(
+            id = 42L,
+            title = "未知标题",
+            x = 0.0,
+            y = 0.0,
+            itemId = 999999L,
+            iconId = 67L, // o27 -> Ruin Guard
+            areaId = 6L,
+            space = "twt702",
+            isUnderground = false,
+            levels = emptyList()
+        )
+        assertEquals(
+            "Страж руин",
+            LocalizedNameResolver.resolveMarkerTitle(fallbackMarker, null, ruCatalog = ruCatalog, manualOverrides = emptyMap(), iconCatalog = iconCatalog)
+        )
+    }
 }

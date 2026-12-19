@@ -132,7 +132,7 @@ fun SettingsScreen(
         LuxinCard {
             SwitchRow(
                 title = "Автозапуск Genshin Impact",
-                description = "Открывать игру сразу после согласия на захват экрана",
+                description = "Открывать игру сразу после запуска",
                 checked = prefs.autoLaunchGenshin,
                 onCheckedChange = { enabled -> updatePrefs { it.copy(autoLaunchGenshin = enabled) } }
             )
@@ -155,7 +155,7 @@ fun SettingsScreen(
                         selected = prefs.markerCardPlacement == MarkerCardPlacement.NEAR_MARKER,
                         onClick = { updatePrefs { it.copy(markerCardPlacement = MarkerCardPlacement.NEAR_MARKER) } },
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        label = { Text("Попап у метки", maxLines = 1) }
+                        label = { Text("Рядом с меткой", maxLines = 1) }
                     )
                 }
             }
@@ -226,7 +226,7 @@ fun SettingsScreen(
                 IconBadge(Icons.Default.CloudDownload, size = 36)
                 Spacer(Modifier.width(Spacing.m))
                 Column(Modifier.weight(1f)) {
-                    Text("База Kongying Tavern", style = MaterialTheme.typography.titleMedium)
+                    Text("База меток", style = MaterialTheme.typography.titleMedium)
                     Text(
                         text = syncSummary.status,
                         style = MaterialTheme.typography.bodySmall,
@@ -276,7 +276,7 @@ fun SettingsScreen(
                 IconBadge(Icons.Default.Map, size = 36)
                 Spacer(Modifier.width(Spacing.m))
                 Column(Modifier.weight(1f)) {
-                    Text("Пак эталонов (PackV2)", style = MaterialTheme.typography.titleMedium)
+                    Text("Эталоны карты", style = MaterialTheme.typography.titleMedium)
                     Text(
                         text = pack.summary,
                         style = MaterialTheme.typography.bodySmall,
@@ -293,7 +293,7 @@ fun SettingsScreen(
             }
             if (isTrackingActive) {
                 Text(
-                    text = "Остановите трекер перед заменой набора эталонов.",
+                    text = "Остановите оверлей перед заменой набора эталонов.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -311,7 +311,7 @@ fun SettingsScreen(
                     Spacer(Modifier.width(Spacing.s))
                     Text("Импорт эталонов…")
                 } else {
-                    Text("Импортировать ZIP эталонов")
+                    Text("Выбрать архив эталонов")
                 }
             }
         }
@@ -329,9 +329,9 @@ fun SettingsScreen(
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             val moduleSubtitle = when {
-                directReady -> "Установлен (v${appsampleModule!!.versionName}) · прямой импорт активен на вкладке «Прогресс»"
-                installed -> "Установлена старая версия (${appsampleModule!!.versionName}) · обновите APK модуля"
-                else -> "Не установлен · ставится отдельным APK без ярлыка в меню и добавляет импорт прямо в Luxin"
+                directReady -> "Установлен · прямой импорт доступен на вкладке «Прогресс»"
+                installed -> "Требуется обновление модуля"
+                else -> "Не установлен · добавляет прямой импорт на вкладке «Прогресс»"
             }
             NavRow(
                 title = "Модуль AppSample",

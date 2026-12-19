@@ -187,14 +187,14 @@ fun MarkerPicturesSyncCard() {
             }
 
             Text(
-                text = "В кэше на устройстве: ${cacheStats.fileCount} шт. (${MarkerPictureSyncManager.formatBytes(cacheStats.totalBytes)}) · WebP 640px",
+                text = "В кэше: ${cacheStats.fileCount} шт. (${MarkerPictureSyncManager.formatBytes(cacheStats.totalBytes)})",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
             )
 
             if (allMarkers.isEmpty()) {
                 Text(
-                    text = "Сначала синхронизируйте базу Kongying — после этого можно скачать скриншоты по пресетам или регионам.",
+                    text = "Сначала загрузите базу меток — после этого можно скачать скриншоты по пресетам или регионам.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                 )
@@ -252,7 +252,7 @@ fun MarkerPicturesSyncCard() {
                 if (mode == PictureSyncScopeMode.ACTIVE_PRESETS) {
                     if (dataSnapshot.activePresets.isEmpty()) {
                         Text(
-                            text = "Включите хотя бы один пресет фильтров выше (или в оверлее), чтобы выбрать категории для скачивания.",
+                            text = "Включите хотя бы один пресет на вкладке «Пресеты» или в оверлее, чтобы выбрать категории для скачивания.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                         )
@@ -331,7 +331,7 @@ fun MarkerPicturesSyncCard() {
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        text = "Загрузка идёт в фоне (6 потоков) — приложение можно свернуть, прогресс в шторке уведомлений.",
+                        text = "Загрузка идёт в фоне — приложение можно свернуть, прогресс виден в уведомлении.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )

@@ -77,13 +77,38 @@ class KongyingLayerCatalog(
     fun groupsForSpace(space: String): List<MapLayerGroup> =
         groupsBySpace[space.lowercase(Locale.ROOT)].orEmpty()
 
-    fun levelLabel(levelId: String, ruCatalog: RuLocalizationCatalog): String {
+    fun levelLabel(levelId: String, ruCatalog: RuLocalizationCatalog, space: String? = null): String {
+        ruCatalog.lookupLayerLevel(space = space, levelId = levelId)?.let { return it }
         val raw = levelById[levelId]?.label ?: return levelId
         return ruCatalog.lookupChsToRu(raw) ?: raw
     }
 
+    fun levelLabel(
+        group: MapLayerGroup,
+        level: MapLayerLevel,
+        ruCatalog: RuLocalizationCatalog,
+        stripGroupPrefix: Boolean = false
+    ): String {
+        val full = ruCatalog.lookupLayerLevel(
+            space = group.space,
+            levelId = level.id,
+            groupId = group.id
+        ) ?: ruCatalog.lookupChsToRu(level.label) ?: level.label
+
+        if (!stripGroupPrefix) return full
+        val gLabel = groupLabel(group, ruCatalog)
+        val prefix = "$gLabel · "
+        return if (full.startsWith(prefix) && full.length > prefix.length) {
+            full.removePrefix(prefix)
+        } else {
+            full
+        }
+    }
+
     fun groupLabel(group: MapLayerGroup, ruCatalog: RuLocalizationCatalog): String =
-        ruCatalog.lookupChsToRu(group.label) ?: group.label
+        ruCatalog.lookupLayerGroup(group.space, group.id)
+            ?: ruCatalog.lookupChsToRu(group.label)
+            ?: group.label
 
     /**
      * Returns layer groups in [space] within [radius] Kongying units of `(x, y)`,

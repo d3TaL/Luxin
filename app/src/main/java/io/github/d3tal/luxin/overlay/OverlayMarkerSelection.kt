@@ -269,12 +269,7 @@ private fun MarkerDetailCard(
 
     val displayName = remember(record.id, record.itemId, record.title, manualOverrides) {
         val item = KongyingCatalogStore.itemById(record.itemId)
-        when {
-            item != null -> LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
-            else -> ruCatalog.lookupChsToRu(record.title)
-                ?: iconCatalog.nameForIconId(record.iconId)
-                ?: record.title.ifBlank { "Метка #${record.id}" }
-        }
+        LocalizedNameResolver.resolveMarkerTitle(record, item, manualOverrides, ruCatalog, iconCatalog)
     }
 
     var iconTick by remember { mutableIntStateOf(0) }

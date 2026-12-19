@@ -413,7 +413,7 @@ fun ProgressScreen(
 
                 NavRow(
                     title = "Импорт из Kongying",
-                    description = "Частичный импорт JSON-архива (Data_KYJG / Time_KYJG)",
+                    description = "Импорт сохранённого архива (JSON)",
                     icon = Icons.Default.CloudDownload,
                     onClick = { if (!isImporting) importLauncher.launch(importMimeTypes) }
                 ) {
@@ -436,8 +436,8 @@ fun ProgressScreen(
                             Text("Импорт из AppSample", style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 text = when {
-                                    !hasMarkersLoaded -> "Сначала синхронизируйте базу Kongying"
-                                    directAppsampleModule != null -> "Выберите JSON-файл или откройте модуль (v${directAppsampleModule.versionName})"
+                                    !hasMarkersLoaded -> "Сначала загрузите базу меток в настройках"
+                                    directAppsampleModule != null -> "Выберите JSON-файл или откройте модуль"
                                     else -> "Выберите JSON-файл или установите модуль AppSample"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -501,9 +501,9 @@ fun ProgressScreen(
                             OutlinedButton(
                                 onClick = {
                                     val msg = if (appsampleModule != null) {
-                                        "Установлена старая версия модуля AppSample — обновите APK"
+                                        "Установлена устаревшая версия модуля AppSample — обновите модуль"
                                     } else {
-                                        "Модуль AppSample не установлен — установите APK Luxin-appsample-module"
+                                        "Модуль AppSample не установлен"
                                     }
                                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 },

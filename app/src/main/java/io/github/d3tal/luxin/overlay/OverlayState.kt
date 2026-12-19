@@ -1,6 +1,7 @@
 package io.github.d3tal.luxin.overlay
 
 import io.github.d3tal.luxin.tracker.LiveTrackingState
+import io.github.d3tal.luxin.ui.map.KongyingMapSpaces
 
 /** High-level screen state observed by the in-game overlay. */
 enum class OverlayScreenMode {
@@ -192,28 +193,28 @@ object OverlayStateMachine {
             TrackingQuality.ERROR -> "Ошибка трекера" to live.message.takeIf { it.isNotBlank() }
             TrackingQuality.TRACKING -> when (screenMode) {
                 OverlayScreenMode.MINIMAP -> {
-                    val space = live.position?.space.orEmpty()
+                    val space = formatSpaceName(live.position?.space)
                     val floor = formatMinimapFloorName(live.layer, live.layerName)
-                    "Миникарта · $floor" to space.takeIf { it.isNotBlank() }
+                    "Миникарта · $floor" to space
                 }
                 OverlayScreenMode.BIG_MAP -> {
-                    val space = live.bigMapGeometry?.space.orEmpty()
+                    val space = formatSpaceName(live.bigMapGeometry?.space)
                     val dec = live.bigMapLayerDecision
                     val floor = live.layerName
                         ?: if (dec?.isSurface == true) "Поверхность" else (dec?.layerId ?: "Этаж")
-                    "Большая карта · $floor" to space.takeIf { it.isNotBlank() }
+                    "Большая карта · $floor" to space
                 }
                 OverlayScreenMode.HIDDEN -> "Скрыт" to null
             }
             TrackingQuality.UNCERTAIN -> when (screenMode) {
-                OverlayScreenMode.MINIMAP -> "Миникарта · этаж не подтверждён" to live.position?.space
+                OverlayScreenMode.MINIMAP -> "Миникарта · этаж не подтверждён" to formatSpaceName(live.position?.space)
                 OverlayScreenMode.BIG_MAP -> {
                     val sub = when (live.bigMapGeometryMode) {
                         "moving" -> "карта движется"
                         "confirming" -> "подтверждение привязки"
                         else -> "этаж не подтверждён"
                     }
-                    "Большая карта · $sub" to live.bigMapGeometry?.space
+                    "Большая карта · $sub" to formatSpaceName(live.bigMapGeometry?.space)
                 }
                 OverlayScreenMode.HIDDEN -> "Ожидание подтверждения" to live.message.takeIf { it.isNotBlank() }
             }
@@ -223,6 +224,12 @@ object OverlayStateMachine {
                 OverlayScreenMode.HIDDEN -> "Оверлей скрыт" to live.message.takeIf { it.isNotBlank() }
             }
         }
+    }
+
+    fun formatSpaceName(spaceCode: String?): String? {
+        val code = spaceCode?.trim().orEmpty()
+        if (code.isEmpty()) return null
+        return KongyingMapSpaces.findByCode(code)?.displayName ?: code
     }
 
     fun formatMinimapFloorName(layerId: String?, layerName: String?): String {
