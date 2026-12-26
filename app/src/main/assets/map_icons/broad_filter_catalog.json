@@ -698,6 +698,19 @@
       ]
     },
     {
+      "key": "dialogue_event",
+      "group": "quests",
+      "titleRu": "Событие диалога",
+      "titleEn": "Dialogue Event",
+      "iconKey": "o52",
+      "rules": [
+        {
+          "exactZh": ["对话事件"],
+          "iconIds": [1148]
+        }
+      ]
+    },
+    {
       "key": "random_event",
       "group": "quests",
       "titleRu": "Случайное поручение",

@@ -89,6 +89,7 @@ class BroadFilterAndCacheTest {
             KongyingItem(id = 17L, name = "不计数", areaId = 6L, iconId = 809L, typeIdList = listOf(11L)),
             KongyingItem(id = 18L, name = "蒙德地灵龛", areaId = 6L, iconId = 1243L, typeIdList = listOf(2L, 11L)),
             KongyingItem(id = 19L, name = "月灵龛", areaId = 56L, iconId = 282L, typeIdList = listOf(2L, 11L)),
+            KongyingItem(id = 23L, name = "对话事件", areaId = 58L, iconId = 1148L, typeIdList = listOf(11L)),
             // Chests & chest helper tag
             KongyingItem(id = 20L, name = "普通的宝箱", areaId = 6L, iconId = 6L, typeIdList = listOf(10L)),
             KongyingItem(id = 21L, name = "华丽的宝箱", areaId = 6L, iconId = 14L, typeIdList = listOf(10L)),
@@ -109,6 +110,8 @@ class BroadFilterAndCacheTest {
         assertEquals(setOf(16L), index.itemIdsFor("frost_sprite"))
         assertEquals(setOf(14L, 15L, 16L), index.itemIdsFor("seelie_all"))
         assertEquals(setOf(18L, 19L), index.itemIdsFor("shrine_of_depths"))
+        assertEquals(setOf(23L), index.itemIdsFor("dialogue_event"))
+        assertEquals("quests", catalog.filtersByKey["dialogue_event"]?.group)
         assertEquals(setOf(20L, 21L), index.itemIdsFor("chests_all"))
         assertFalse("宝箱相关 must not be included in chests_all", 22L in index.itemIdsFor("chests_all"))
         assertEquals(setOf(30L, 31L), index.itemIdsFor("oculi_all"))
