@@ -155,7 +155,8 @@ fun LuxinApp(appVersionName: String) {
                 originCounts = dataSnapshot.progressOriginCounts,
                 manualOverrides = dataSnapshot.manualLocalizedNames,
                 ruCatalog = ruCatalog,
-                iconCatalog = iconCatalog
+                iconCatalog = iconCatalog,
+                broadFilterIndex = dataSnapshot.broadFilterIndex
             )
         }
     }
@@ -255,18 +256,21 @@ fun LuxinApp(appVersionName: String) {
         PresetEditorScreen(
             initialName = editing?.name.orEmpty(),
             initialItemIds = editing?.itemIds.orEmpty(),
+            initialFilterKeys = editing?.filterKeys.orEmpty(),
             isCreating = isCreating,
             allItems = catalogItems,
             allAreas = catalogAreas,
+            broadFilterIndex = dataSnapshot.broadFilterIndex,
+            broadFilterCounts = progressSummary.broadFilterCounts,
             itemCounts = progressSummary.itemCounts,
             manualOverrides = dataSnapshot.manualLocalizedNames,
             onDismiss = { editorState = null },
-            onSave = { name, ids ->
+            onSave = { name, ids, filterKeys ->
                 scope.launch {
                     if (editing != null) {
-                        OverlayDataRepository.updatePreset(context, editing.id, name, ids)
+                        OverlayDataRepository.updatePreset(context, editing.id, name, ids, filterKeys)
                     } else {
-                        OverlayDataRepository.createPreset(context, name, ids)
+                        OverlayDataRepository.createPreset(context, name, ids, filterKeys)
                     }
                     editorState = null
                 }
@@ -314,6 +318,7 @@ fun LuxinApp(appVersionName: String) {
                 isCaptureActive = isCaptureActive,
                 liveTracking = liveTracking,
                 presets = dataSnapshot.presets,
+                activeBroadFilterKeys = dataSnapshot.activeBroadFilterKeys,
                 progress = progressSummary,
                 wishSummary = wishSnapshot.summary,
                 onRequestOverlayPermission = { openOverlayPermissionSettings(context) },
@@ -344,12 +349,22 @@ fun LuxinApp(appVersionName: String) {
                 catalogAreas = catalogAreas,
                 catalogItems = catalogItems,
                 presets = dataSnapshot.presets,
+                activeBroadFilterKeys = dataSnapshot.activeBroadFilterKeys,
+                broadFilterIndex = dataSnapshot.broadFilterIndex,
+                broadFilterCounts = progressSummary.broadFilterCounts,
+                presetCounts = progressSummary.presetCounts,
                 activeAllowedItemIds = dataSnapshot.activeAllowedItemIds,
                 collectedIds = dataSnapshot.collectedMarkerIds,
                 hiddenIds = dataSnapshot.hiddenMarkerIds,
                 markerOrigins = dataSnapshot.markerOrigins,
                 manualOverrides = dataSnapshot.manualLocalizedNames,
                 dataVersion = dataSnapshot.version,
+                onToggleBroadFilter = { filterKey ->
+                    scope.launch { OverlayDataRepository.toggleBroadFilter(context, filterKey) }
+                },
+                onClearAllFilters = {
+                    scope.launch { OverlayDataRepository.clearAllActiveFilters(context) }
+                },
                 onTogglePreset = { id ->
                     scope.launch { OverlayDataRepository.togglePresetEnabled(context, id) }
                 },
@@ -391,6 +406,7 @@ fun LuxinApp(appVersionName: String) {
                 selectedSubTab = progressSubTab,
                 onSelectSubTab = { progressSubTab = it },
                 progress = progressSummary,
+                broadCatalog = dataSnapshot.broadFilterIndex.catalog,
                 activePresets = dataSnapshot.activePresets,
                 hiddenCount = dataSnapshot.hiddenMarkerIds.size,
                 hasMarkersLoaded = allMarkers.isNotEmpty(),

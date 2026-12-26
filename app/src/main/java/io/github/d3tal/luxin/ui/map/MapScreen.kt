@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -52,6 +55,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -90,8 +96,10 @@ import io.github.d3tal.luxin.data.LocalizedNameResolver
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.MarkerPictureLoader
 import io.github.d3tal.luxin.data.db.ProgressOrigins
+import io.github.d3tal.luxin.data.filters.BroadFilterIndex
 import io.github.d3tal.luxin.ui.components.ChipShape
 import io.github.d3tal.luxin.ui.components.SectionLabel
+import io.github.d3tal.luxin.ui.progress.CountPair
 import io.github.d3tal.luxin.ui.theme.LuxinColors
 import io.github.d3tal.luxin.ui.theme.LuxinPalette
 import io.github.d3tal.luxin.ui.theme.Spacing
@@ -137,12 +145,18 @@ fun MapScreen(
     catalogAreas: List<KongyingArea>,
     catalogItems: List<KongyingItem>,
     presets: List<FilterPresetSummary>,
+    activeBroadFilterKeys: Set<String>,
+    broadFilterIndex: BroadFilterIndex,
+    broadFilterCounts: Map<String, CountPair>,
+    presetCounts: Map<Long, CountPair>,
     activeAllowedItemIds: Set<Long>?,
     collectedIds: Set<Long>,
     hiddenIds: Set<Long>,
     markerOrigins: Map<Long, String>,
     manualOverrides: Map<Pair<String, Long>, String>,
     dataVersion: Long,
+    onToggleBroadFilter: (String) -> Unit,
+    onClearAllFilters: () -> Unit,
     onTogglePreset: (Long) -> Unit,
     onSetCollected: (Long, Boolean) -> Unit,
     onHideMarker: (Long) -> Unit,
@@ -467,21 +481,21 @@ fun MapScreen(
                     }
                 }
 
-                // Active presets quick pill
-                val activePresetCount = presets.count { it.enabled }
+                // Active filters quick pill (broad categories + presets)
+                val activeFilterCount = activeBroadFilterKeys.size + presets.count { it.enabled }
                 FloatingPill(
                     onClick = { showPresetSheet = true },
-                    highlighted = activePresetCount > 0
+                    highlighted = activeFilterCount > 0
                 ) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
                         contentDescription = null,
-                        tint = if (activePresetCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (activeFilterCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (activePresetCount > 0) "Пресеты: $activePresetCount" else "Все типы",
+                        text = if (activeFilterCount > 0) "Фильтры: $activeFilterCount" else "Фильтры",
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1
                     )
@@ -613,6 +627,13 @@ fun MapScreen(
                 ruCatalog = ruCatalog,
                 iconCatalog = iconCatalog
             )
+            val secondarySubtitle = LocalizedNameResolver.resolveMarkerSecondaryLabels(
+                record = selectedMarker,
+                itemLookup = { id -> itemsById[id] },
+                manualOverrides = manualOverrides,
+                ruCatalog = ruCatalog,
+                iconCatalog = iconCatalog
+            ).joinToString(" · ").takeIf { it.isNotEmpty() }
             val areaName = if (area != null) {
                 LocalizedNameResolver.resolveAreaName(area, manualOverrides, ruCatalog)
             } else {
@@ -625,6 +646,7 @@ fun MapScreen(
             MarkerDetailCard(
                 marker = selectedMarker,
                 title = title,
+                secondarySubtitle = secondarySubtitle,
                 areaName = areaName,
                 levelName = levelName,
                 isCollected = isCollected,
@@ -730,57 +752,23 @@ fun MapScreen(
         }
     }
 
-    // Quick preset toggle sheet
+    // Broad categories + presets filter sheet
     if (showPresetSheet) {
         ModalBottomSheet(
             onDismissRequest = { showPresetSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainer
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.l, vertical = Spacing.s)
-                    .padding(bottom = Spacing.xl),
-                verticalArrangement = Arrangement.spacedBy(Spacing.s)
-            ) {
-                Text("Фильтр по пресетам", style = MaterialTheme.typography.titleLarge)
-                if (presets.isEmpty()) {
-                    Text(
-                        text = "Пресеты ещё не созданы — создайте их на вкладке «Пресеты».",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "Если ничего не включено, на карте отображаются все типы меток.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    for (preset in presets) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = Spacing.touch)
-                                .clickable { onTogglePreset(preset.id) }
-                                .padding(vertical = Spacing.xs),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(preset.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    text = "Предметов: ${preset.itemIds.size}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = preset.enabled,
-                                onCheckedChange = { onTogglePreset(preset.id) }
-                            )
-                        }
-                    }
-                }
-            }
+            MapFilterSheetContent(
+                presets = presets,
+                presetCounts = presetCounts,
+                activeBroadFilterKeys = activeBroadFilterKeys,
+                broadFilterIndex = broadFilterIndex,
+                broadFilterCounts = broadFilterCounts,
+                onToggleBroadFilter = onToggleBroadFilter,
+                onTogglePreset = onTogglePreset,
+                onClearAllFilters = onClearAllFilters
+            )
         }
     }
 
@@ -973,6 +961,7 @@ private fun FloatingPill(
 private fun MarkerDetailCard(
     marker: LocalMarkerRecord,
     title: String,
+    secondarySubtitle: String?,
     areaName: String,
     levelName: String?,
     isCollected: Boolean,
@@ -1039,6 +1028,15 @@ private fun MarkerDetailCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (secondarySubtitle != null) {
+                        Text(
+                            text = secondarySubtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = buildString {
                             append(areaName)
@@ -1352,6 +1350,253 @@ private fun LayerOptionRow(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp)
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MapFilterSheetContent(
+    presets: List<FilterPresetSummary>,
+    presetCounts: Map<Long, CountPair>,
+    activeBroadFilterKeys: Set<String>,
+    broadFilterIndex: BroadFilterIndex,
+    broadFilterCounts: Map<String, CountPair>,
+    onToggleBroadFilter: (String) -> Unit,
+    onTogglePreset: (Long) -> Unit,
+    onClearAllFilters: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Категории, 1 = Пресеты
+    var expandedGroups by remember { mutableStateOf(setOf("puzzles", "seelie", "chests", "oculi", "waypoints")) }
+    val activePresetCount = presets.count { it.enabled }
+    val totalActive = activeBroadFilterKeys.size + activePresetCount
+    val catalog = broadFilterIndex.catalog
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.l)
+            .padding(bottom = Spacing.xl),
+        verticalArrangement = Arrangement.spacedBy(Spacing.s)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Фильтры меток",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f)
+            )
+            if (totalActive > 0) {
+                TextButton(onClick = onClearAllFilters) {
+                    Text("Сбросить ($totalActive)")
+                }
+            }
+        }
+
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                label = {
+                    Text(
+                        if (activeBroadFilterKeys.isNotEmpty()) "Категории (${activeBroadFilterKeys.size})"
+                        else "Категории",
+                        maxLines = 1
+                    )
+                }
+            )
+            SegmentedButton(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                label = {
+                    Text(
+                        if (activePresetCount > 0) "Пресеты ($activePresetCount)"
+                        else "Пресеты",
+                        maxLines = 1
+                    )
+                }
+            )
+        }
+
+        if (selectedTab == 0) {
+            Text(
+                text = "Включайте широкие категории одним нажатием. Если ничего не выбрано, показаны все метки.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for (group in catalog.sortedGroups) {
+                    val groupFilters = catalog.filtersByGroup[group.key].orEmpty()
+                    if (groupFilters.isEmpty()) continue
+                    val expanded = group.key in expandedGroups
+                    val activeInGroup = groupFilters.count {
+                        broadFilterIndex.isFilterEffectiveEnabled(it.key, activeBroadFilterKeys)
+                    }
+                    item(key = "grp_${group.key}") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Spacing.xs)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable {
+                                    expandedGroups = if (expanded) expandedGroups - group.key
+                                    else expandedGroups + group.key
+                                }
+                                .padding(horizontal = Spacing.m, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = group.titleRu,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (activeInGroup > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (activeInGroup > 0) {
+                                Text(
+                                    text = "выбрано: $activeInGroup",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(Spacing.s))
+                            }
+                            Icon(
+                                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    if (expanded) {
+                        items(groupFilters, key = { "flt_${it.key}" }) { filter ->
+                            val isChild = groupFilters.any { filter.key in it.children }
+                            val enabled = broadFilterIndex.isFilterEffectiveEnabled(filter.key, activeBroadFilterKeys)
+                            val counts = broadFilterCounts[filter.key]
+                            val iconBitmap = remember(filter.iconKey) {
+                                MapIconRepository.getBitmapForKey(context, filter.iconKey)?.asImageBitmap()
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = if (isChild) 18.dp else 0.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (enabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { onToggleBroadFilter(filter.key) }
+                                    .padding(horizontal = Spacing.s, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = enabled,
+                                    onCheckedChange = { onToggleBroadFilter(filter.key) }
+                                )
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(Modifier.width(Spacing.s))
+                                }
+                                Text(
+                                    text = filter.titleRu,
+                                    style = if (filter.isBroad) MaterialTheme.typography.titleSmall
+                                    else MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (counts != null && counts.total > 0) {
+                                    Spacer(Modifier.width(Spacing.s))
+                                    Text(
+                                        text = "${counts.collected}/${counts.total}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (presets.isEmpty()) {
+                Text(
+                    text = "Пресеты ещё не созданы — создайте их на вкладке «Пресеты».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "Пресеты позволяют быстро включать сохранённые наборы категорий и предметов.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
+                    items(presets, key = { it.id }) { preset ->
+                        val counts = presetCounts[preset.id]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = Spacing.touch)
+                                .clickable { onTogglePreset(preset.id) }
+                                .padding(vertical = Spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(preset.name, style = MaterialTheme.typography.bodyLarge)
+                                val sub = buildString {
+                                    if (counts != null && counts.total > 0) {
+                                        append("${counts.collected} / ${counts.total}")
+                                    }
+                                    val parts = buildList {
+                                        if (preset.filterKeys.isNotEmpty()) add("категорий: ${preset.filterKeys.size}")
+                                        if (preset.itemIds.isNotEmpty()) add("предметов: ${preset.itemIds.size}")
+                                    }
+                                    if (parts.isNotEmpty()) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(parts.joinToString(", "))
+                                    }
+                                }
+                                if (sub.isNotEmpty()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = preset.enabled,
+                                onCheckedChange = { onTogglePreset(preset.id) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

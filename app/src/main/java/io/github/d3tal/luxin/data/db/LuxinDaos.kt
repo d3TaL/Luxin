@@ -28,7 +28,12 @@ data class PresetWithItems(
         parentColumn = "id",
         entityColumn = "presetId"
     )
-    val items: List<FilterPresetItemEntity>
+    val items: List<FilterPresetItemEntity>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "presetId"
+    )
+    val filterKeys: List<FilterPresetKeyEntity> = emptyList()
 )
 
 @Dao
@@ -127,6 +132,49 @@ interface FilterPresetDao {
         deletePresetItems(presetId)
         if (itemIds.isNotEmpty()) {
             insertPresetItems(itemIds.distinct().map { FilterPresetItemEntity(presetId, it) })
+        }
+    }
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPresetKeys(keys: List<FilterPresetKeyEntity>)
+
+    @Query("DELETE FROM filter_preset_keys WHERE presetId = :presetId")
+    suspend fun deletePresetKeys(presetId: Long)
+
+    @Transaction
+    suspend fun replacePresetKeys(presetId: Long, filterKeys: Collection<String>) {
+        deletePresetKeys(presetId)
+        if (filterKeys.isNotEmpty()) {
+            insertPresetKeys(
+                filterKeys.map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .map { FilterPresetKeyEntity(presetId, it) }
+            )
+        }
+    }
+}
+
+@Dao
+interface ActiveBroadFilterDao {
+    @Query("SELECT filterKey FROM active_broad_filters ORDER BY filterKey ASC")
+    fun observeKeys(): Flow<List<String>>
+
+    @Query("SELECT filterKey FROM active_broad_filters ORDER BY filterKey ASC")
+    suspend fun getKeys(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<ActiveBroadFilterEntity>)
+
+    @Query("DELETE FROM active_broad_filters")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(keys: Collection<String>, nowMs: Long = System.currentTimeMillis()) {
+        clearAll()
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isNotEmpty()) {
+            upsertAll(clean.map { ActiveBroadFilterEntity(it, nowMs) })
         }
     }
 }

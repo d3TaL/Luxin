@@ -54,6 +54,7 @@ data class MarkerItemLink(
 @Serializable
 data class MarkerUnderground(
     @SerialName("is_underground") val isUnderground: Boolean = false,
+    @SerialName("is_global") val isGlobal: Boolean = false,
     @SerialName("region_levels") val regionLevels: List<String> = emptyList()
 )
 
@@ -65,14 +66,17 @@ data class MarkerExtra(
 @Serializable
 data class KongyingMarkerDto(
     val id: Long,
+    val version: Long = 0L,
     val markerTitle: String = "",
     val position: String = "0,0",
     val content: String = "",
     val picture: String = "",
+    val videoPath: String = "",
     val itemList: List<MarkerItemLink> = emptyList(),
     val extra: MarkerExtra? = null,
     val refreshTime: Long = 0L,
-    val hiddenFlag: Int = 0
+    val hiddenFlag: Int = 0,
+    val linkageId: String = ""
 )
 
 @Serializable
@@ -89,7 +93,10 @@ data class LocalMarkerRecord(
     val levels: List<String>,
     val picture: String = "",
     val extraItemIds: List<Long> = emptyList(),
-    val extraIconIds: List<Long> = emptyList()
+    val extraIconIds: List<Long> = emptyList(),
+    val version: Long = 0L,
+    val refreshTime: Long = 0L,
+    val isGlobalUnderground: Boolean = false
 ) {
     fun hasAnyItemId(allowed: Set<Long>): Boolean {
         if (itemId in allowed) return true

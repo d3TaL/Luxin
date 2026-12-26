@@ -70,6 +70,7 @@ import io.github.d3tal.luxin.data.LuxinModuleInfo
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataRepository
 import io.github.d3tal.luxin.data.db.ProgressOrigins
+import io.github.d3tal.luxin.data.filters.BroadFilterCatalog
 import io.github.d3tal.luxin.data.wish.WishDataSnapshot
 import io.github.d3tal.luxin.data.wish.WishSyncUiState
 import io.github.d3tal.luxin.ui.components.CountText
@@ -99,6 +100,7 @@ fun ProgressScreen(
     selectedSubTab: ProgressSubTab,
     onSelectSubTab: (ProgressSubTab) -> Unit,
     progress: AppProgressSummary,
+    broadCatalog: BroadFilterCatalog,
     activePresets: List<FilterPresetSummary>,
     hiddenCount: Int,
     hasMarkersLoaded: Boolean,
@@ -114,6 +116,7 @@ fun ProgressScreen(
     val scope = rememberCoroutineScope()
 
     var expandedRegionIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showAllCategories by remember { mutableStateOf(false) }
     var importMode by remember { mutableStateOf(ImportMode.MERGE) }
     var isImporting by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
@@ -325,6 +328,69 @@ fun ProgressScreen(
                                 collected = counts.collected,
                                 total = counts.total
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Broad categories breakdown
+        if (hasMarkersLoaded && progress.isReady && progress.broadFilterCounts.isNotEmpty()) {
+            item(key = "categories_label") {
+                SectionLabel("Основные категории")
+            }
+            item(key = "categories_card") {
+                val primaryKeys = listOf(
+                    "oculi_all",
+                    "chests_all",
+                    "puzzles_all",
+                    "time_trial",
+                    "seelie_all",
+                    "shrine_of_depths",
+                    "waypoints_all"
+                )
+                val extraKeys = listOf(
+                    "anemoculus", "geoculus", "electroculus", "dendroculus",
+                    "hydroculus", "pyroculus", "lunoculus", "cryoculus",
+                    "seelie", "seelie_court", "electro_seelie", "warming_seelie",
+                    "monetoo", "frost_sprite", "hydro_eidolon",
+                    "buried", "combat_chest", "crimson_agate", "lumenspar", "spirit_carp"
+                )
+                val visibleKeys = if (showAllCategories) primaryKeys + extraKeys else primaryKeys
+                LuxinCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                        for (key in visibleKeys) {
+                            val def = broadCatalog.filtersByKey[key] ?: continue
+                            val counts = progress.broadFilterCounts[key] ?: continue
+                            if (counts.total <= 0) continue
+                            val iconBitmap = remember(def.iconKey) {
+                                MapIconRepository.getBitmapForKey(context, def.iconKey)?.asImageBitmap()
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.m)
+                            ) {
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                ProgressLine(
+                                    title = def.titleRu,
+                                    collected = counts.collected,
+                                    total = counts.total,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { showAllCategories = !showAllCategories },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text(if (showAllCategories) "Свернуть детали" else "Показать по типам окулусов и фей")
                         }
                     }
                 }

@@ -271,6 +271,15 @@ private fun MarkerDetailCard(
         val item = KongyingCatalogStore.itemById(record.itemId)
         LocalizedNameResolver.resolveMarkerTitle(record, item, manualOverrides, ruCatalog, iconCatalog)
     }
+    val secondarySubtitle = remember(record.id, record.extraItemIds, manualOverrides) {
+        LocalizedNameResolver.resolveMarkerSecondaryLabels(
+            record = record,
+            itemLookup = KongyingCatalogStore::itemById,
+            manualOverrides = manualOverrides,
+            ruCatalog = ruCatalog,
+            iconCatalog = iconCatalog
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }
+    }
 
     var iconTick by remember { mutableIntStateOf(0) }
     val iconBitmap = remember(record.iconId, iconTick) {
@@ -342,6 +351,14 @@ private fun MarkerDetailCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (secondarySubtitle != null) {
+                    Text(
+                        text = secondarySubtitle,
+                        style = LuxinOverlayTypography.Caption.copy(color = LuxinOverlayColors.GoldAccent),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (!picked.marker.isSelectedLayer) {
                     Text(
                         text = "Другой этаж",

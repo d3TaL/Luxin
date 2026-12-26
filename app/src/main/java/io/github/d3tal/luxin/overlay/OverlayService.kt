@@ -327,6 +327,12 @@ class OverlayService : Service() {
         onToggleShowCollected = {
             OverlayPrefsStore.update(this) { it.copy(showCollectedDimmed = !it.showCollectedDimmed) }
         },
+        onToggleBroadFilter = { filterKey ->
+            scope.launch { OverlayDataRepository.toggleBroadFilter(this@OverlayService, filterKey) }
+        },
+        onClearAllFilters = {
+            scope.launch { OverlayDataRepository.clearAllActiveFilters(this@OverlayService) }
+        },
         onTogglePreset = { presetId ->
             scope.launch { OverlayDataRepository.togglePresetEnabled(this@OverlayService, presetId) }
         },
@@ -602,7 +608,7 @@ class OverlayService : Service() {
         uiStateFlow.value = baseState.copy(
             minimapMarkerCount = minimapMarkers.size,
             bigMapMarkerCount = bigMapCount,
-            activePresetCount = data.activePresets.size
+            activePresetCount = data.activeFilterCount
         )
     }
 

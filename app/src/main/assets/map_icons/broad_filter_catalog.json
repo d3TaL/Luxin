@@ -1,0 +1,917 @@
+{
+  "schemaVersion": 1,
+  "description": "Broad marker filter catalog over Kongying items (Luxin)",
+  "groups": [
+    { "key": "puzzles", "titleRu": "Загадки и испытания", "titleEn": "Puzzles & Challenges", "sort": 0 },
+    { "key": "seelie", "titleRu": "Феи", "titleEn": "Seelie", "sort": 1 },
+    { "key": "chests", "titleRu": "Сундуки", "titleEn": "Chests", "sort": 2 },
+    { "key": "oculi", "titleRu": "Окулусы", "titleEn": "Oculi", "sort": 3 },
+    { "key": "waypoints", "titleRu": "Точки телепорта", "titleEn": "Waypoints", "sort": 4 },
+    { "key": "exploration", "titleRu": "Исследование", "titleEn": "Exploration", "sort": 5 },
+    { "key": "quests", "titleRu": "Квесты и NPC", "titleEn": "Quests & NPCs", "sort": 6 },
+    { "key": "specialty", "titleRu": "Диковинки", "titleEn": "Local Specialty", "sort": 7 },
+    { "key": "materials", "titleRu": "Материалы и руда", "titleEn": "Materials & Ore", "sort": 8 },
+    { "key": "enemies", "titleRu": "Враги", "titleEn": "Enemies", "sort": 9 }
+  ],
+  "filters": [
+    {
+      "key": "puzzles_all",
+      "group": "puzzles",
+      "titleRu": "Загадки",
+      "titleEn": "Puzzles",
+      "iconKey": "o77",
+      "isBroad": true,
+      "featured": true,
+      "typeCodes": ["o77", "o71", "o70", "o65", "o67", "o66", "o68", "o216", "o230", "o231", "o258", "o369", "o499", "o552", "o711", "o716", "o717", "o718", "o798", "o836"],
+      "rules": [
+        {
+          "includeTypeIds": [11],
+          "excludeExactZh": [
+            "直接开启",
+            "击败魔物",
+            "限时挑战",
+            "勇士的挑战",
+            "挖掘出现",
+            "仙灵",
+            "仙灵之庭",
+            "雷灵",
+            "雷灵终点",
+            "温暖仙灵",
+            "温暖仙灵之庭",
+            "幻写灵",
+            "幻写灵涂鸦",
+            "挑逗幻写灵",
+            "挑逗幻写灵涂鸦",
+            "顽皮幻写灵",
+            "霜精",
+            "水形幻灵",
+            "不计数",
+            "坐标",
+            "空宝箱",
+            "概率不存在",
+            "被奇馈覆盖",
+            "璃月区域",
+            "对话事件",
+            "获取神瞳出现",
+            "测试物品"
+          ],
+          "excludeContainsZh": ["灵龛", "计入", "内有「绯红玉髓」"]
+        }
+      ]
+    },
+    {
+      "key": "time_trial",
+      "group": "puzzles",
+      "titleRu": "Испытания на время",
+      "titleEn": "Time Trials",
+      "iconKey": "o64",
+      "featured": true,
+      "typeCodes": ["o64", "o600"],
+      "rules": [
+        {
+          "includeTypeIds": [11],
+          "exactZh": ["限时挑战", "勇士的挑战"],
+          "iconIds": [10, 887]
+        }
+      ]
+    },
+    {
+      "key": "buried",
+      "group": "puzzles",
+      "titleRu": "Закопанные сундуки",
+      "titleEn": "Buried Chests",
+      "iconKey": "o69",
+      "typeCodes": ["o69", "o599"],
+      "rules": [
+        {
+          "includeTypeIds": [11],
+          "exactZh": ["挖掘出现"],
+          "iconIds": [24]
+        }
+      ]
+    },
+    {
+      "key": "combat_chest",
+      "group": "puzzles",
+      "titleRu": "Сундук за победу над врагами",
+      "titleEn": "Enemies (First-Time Victory)",
+      "iconKey": "o79",
+      "typeCodes": ["o79"],
+      "rules": [
+        {
+          "includeTypeIds": [11],
+          "exactZh": ["击败魔物"],
+          "iconIds": [9]
+        }
+      ]
+    },
+
+    {
+      "key": "seelie_all",
+      "group": "seelie",
+      "titleRu": "Все феи",
+      "titleEn": "All Seelie",
+      "iconKey": "o18",
+      "isBroad": true,
+      "featured": true,
+      "children": [
+        "seelie",
+        "seelie_court",
+        "electro_seelie",
+        "warming_seelie",
+        "monetoo",
+        "frost_sprite",
+        "hydro_eidolon"
+      ]
+    },
+    {
+      "key": "seelie",
+      "group": "seelie",
+      "titleRu": "Обычная фея",
+      "titleEn": "Seelie",
+      "iconKey": "o18",
+      "typeCodes": ["o18"],
+      "rules": [
+        {
+          "exactZh": ["仙灵"],
+          "iconIds": [13]
+        }
+      ]
+    },
+    {
+      "key": "seelie_court",
+      "group": "seelie",
+      "titleRu": "Сад феи",
+      "titleEn": "Seelie Court",
+      "iconKey": "o147",
+      "typeCodes": ["o147"],
+      "rules": [
+        {
+          "exactZh": ["仙灵之庭", "温暖仙灵之庭"],
+          "iconIds": [556]
+        }
+      ]
+    },
+    {
+      "key": "electro_seelie",
+      "group": "seelie",
+      "titleRu": "Электро фея",
+      "titleEn": "Electro Seelie",
+      "iconKey": "o205",
+      "typeCodes": ["o205"],
+      "rules": [
+        {
+          "exactZh": ["雷灵", "雷灵终点"],
+          "iconIds": [180, 732]
+        }
+      ]
+    },
+    {
+      "key": "warming_seelie",
+      "group": "seelie",
+      "titleRu": "Тёплая фея",
+      "titleEn": "Warming Seelie",
+      "iconKey": "o18",
+      "rules": [
+        {
+          "exactZh": ["温暖仙灵"],
+          "iconIds": [26]
+        }
+      ]
+    },
+    {
+      "key": "monetoo",
+      "group": "seelie",
+      "titleRu": "Маниту",
+      "titleEn": "Monetoo",
+      "iconKey": "o597",
+      "typeCodes": ["o597"],
+      "rules": [
+        {
+          "exactZh": ["幻写灵", "幻写灵涂鸦", "挑逗幻写灵", "挑逗幻写灵涂鸦", "顽皮幻写灵"],
+          "iconIds": [815, 858, 1007, 1050, 1051]
+        }
+      ]
+    },
+    {
+      "key": "frost_sprite",
+      "group": "seelie",
+      "titleRu": "Дух инея",
+      "titleEn": "Frost Sprite",
+      "iconKey": "o77",
+      "rules": [
+        {
+          "exactZh": ["霜精"],
+          "iconIds": [1356]
+        }
+      ]
+    },
+    {
+      "key": "hydro_eidolon",
+      "group": "seelie",
+      "titleRu": "Гидро эйдолон",
+      "titleEn": "Hydro Eidolon",
+      "iconKey": "o77",
+      "rules": [
+        {
+          "exactZh": ["水形幻灵"],
+          "iconIds": [564]
+        }
+      ]
+    },
+
+    {
+      "key": "chests_all",
+      "group": "chests",
+      "titleRu": "Все сундуки",
+      "titleEn": "All Chests",
+      "iconKey": "o46",
+      "isBroad": true,
+      "featured": true,
+      "children": [
+        "chest_common",
+        "chest_exquisite",
+        "chest_precious",
+        "chest_luxurious",
+        "chest_remarkable"
+      ]
+    },
+    {
+      "key": "chest_common",
+      "group": "chests",
+      "titleRu": "Обычный сундук",
+      "titleEn": "Common Chest",
+      "iconKey": "o17",
+      "typeCodes": ["o17"],
+      "rules": [
+        {
+          "includeTypeIds": [10],
+          "exactZh": ["普通的宝箱"],
+          "iconIds": [6]
+        }
+      ]
+    },
+    {
+      "key": "chest_exquisite",
+      "group": "chests",
+      "titleRu": "Богатый сундук",
+      "titleEn": "Exquisite Chest",
+      "iconKey": "o44",
+      "typeCodes": ["o44"],
+      "rules": [
+        {
+          "includeTypeIds": [10],
+          "exactZh": ["精致的宝箱"],
+          "iconIds": [8]
+        }
+      ]
+    },
+    {
+      "key": "chest_precious",
+      "group": "chests",
+      "titleRu": "Драгоценный сундук",
+      "titleEn": "Precious Chest",
+      "iconKey": "o45",
+      "typeCodes": ["o45"],
+      "rules": [
+        {
+          "includeTypeIds": [10],
+          "exactZh": ["珍贵的宝箱"],
+          "iconIds": [15]
+        }
+      ]
+    },
+    {
+      "key": "chest_luxurious",
+      "group": "chests",
+      "titleRu": "Роскошный сундук",
+      "titleEn": "Luxurious Chest",
+      "iconKey": "o46",
+      "typeCodes": ["o46"],
+      "rules": [
+        {
+          "includeTypeIds": [10],
+          "exactZh": ["华丽的宝箱"],
+          "iconIds": [14]
+        }
+      ]
+    },
+    {
+      "key": "chest_remarkable",
+      "group": "chests",
+      "titleRu": "Удивительный сундук",
+      "titleEn": "Remarkable Chest",
+      "iconKey": "o269",
+      "typeCodes": ["o269"],
+      "rules": [
+        {
+          "includeTypeIds": [10],
+          "exactZh": ["奇馈宝箱"],
+          "iconIds": [220]
+        }
+      ]
+    },
+    {
+      "key": "chest_mora",
+      "group": "chests",
+      "titleRu": "Ящики и груды с Морой",
+      "titleEn": "Mora Chests & Rock Piles",
+      "iconKey": "o129",
+      "typeCodes": ["o129", "o72", "o73"],
+      "rules": [
+        {
+          "includeTypeIds": [2],
+          "exactZh": ["石堆", "木匣", "金属盒", "陶匣", "臻冰匣", "月矩匣", "浮木匣", "摩拉箱"]
+        }
+      ]
+    },
+
+    {
+      "key": "oculi_all",
+      "group": "oculi",
+      "titleRu": "Все окулусы",
+      "titleEn": "All Oculi",
+      "iconKey": "o5",
+      "isBroad": true,
+      "featured": true,
+      "children": [
+        "anemoculus",
+        "geoculus",
+        "electroculus",
+        "dendroculus",
+        "hydroculus",
+        "pyroculus",
+        "lunoculus",
+        "cryoculus"
+      ]
+    },
+    {
+      "key": "anemoculus",
+      "group": "oculi",
+      "titleRu": "Анемокул",
+      "titleEn": "Anemoculus",
+      "iconKey": "o5",
+      "typeCodes": ["o5"],
+      "rules": [
+        {
+          "exactZh": ["散失的风神瞳"],
+          "iconIds": [4]
+        }
+      ]
+    },
+    {
+      "key": "geoculus",
+      "group": "oculi",
+      "titleRu": "Геокул",
+      "titleEn": "Geoculus",
+      "iconKey": "o6",
+      "typeCodes": ["o6"],
+      "rules": [
+        {
+          "exactZh": ["散失的岩神瞳"],
+          "iconIds": [114]
+        }
+      ]
+    },
+    {
+      "key": "electroculus",
+      "group": "oculi",
+      "titleRu": "Электрокул",
+      "titleEn": "Electroculus",
+      "iconKey": "o194",
+      "typeCodes": ["o194"],
+      "rules": [
+        {
+          "exactZh": ["散失的雷神瞳"],
+          "iconIds": [176]
+        }
+      ]
+    },
+    {
+      "key": "dendroculus",
+      "group": "oculi",
+      "titleRu": "Дендрокул",
+      "titleEn": "Dendroculus",
+      "iconKey": "o403",
+      "typeCodes": ["o403"],
+      "rules": [
+        {
+          "exactZh": ["散失的草神瞳"],
+          "iconIds": [315]
+        }
+      ]
+    },
+    {
+      "key": "hydroculus",
+      "group": "oculi",
+      "titleRu": "Гидрокул",
+      "titleEn": "Hydroculus",
+      "iconKey": "o508",
+      "typeCodes": ["o508"],
+      "rules": [
+        {
+          "exactZh": ["散失的水神瞳"],
+          "iconIds": [625]
+        }
+      ]
+    },
+    {
+      "key": "pyroculus",
+      "group": "oculi",
+      "titleRu": "Пирокул",
+      "titleEn": "Pyroculus",
+      "iconKey": "o626",
+      "typeCodes": ["o626"],
+      "rules": [
+        {
+          "exactZh": ["散失的火神瞳"],
+          "iconIds": [814]
+        }
+      ]
+    },
+    {
+      "key": "lunoculus",
+      "group": "oculi",
+      "titleRu": "Лунный окулус",
+      "titleEn": "Lunoculus",
+      "iconKey": "o694",
+      "typeCodes": ["o694"],
+      "rules": [
+        {
+          "exactZh": ["散失的月神瞳"],
+          "iconIds": [1167]
+        }
+      ]
+    },
+    {
+      "key": "cryoculus",
+      "group": "oculi",
+      "titleRu": "Криокул",
+      "titleEn": "Cryoculus",
+      "iconKey": "o833",
+      "typeCodes": ["o833"],
+      "rules": [
+        {
+          "exactZh": ["散失的冰神瞳"],
+          "iconIds": [153]
+        }
+      ]
+    },
+
+    {
+      "key": "waypoints_all",
+      "group": "waypoints",
+      "titleRu": "Все телепорты и статуи",
+      "titleEn": "All Waypoints & Statues",
+      "iconKey": "o3",
+      "isBroad": true,
+      "featured": true,
+      "children": [
+        "statue_of_seven",
+        "teleport_waypoint",
+        "domain"
+      ]
+    },
+    {
+      "key": "statue_of_seven",
+      "group": "waypoints",
+      "titleRu": "Статуя семи Архонтов",
+      "titleEn": "Statue of The Seven",
+      "iconKey": "o2",
+      "typeCodes": ["o2"],
+      "rules": [
+        {
+          "exactZh": ["七天神像"],
+          "iconIds": [48]
+        }
+      ]
+    },
+    {
+      "key": "teleport_waypoint",
+      "group": "waypoints",
+      "titleRu": "Точка телепортации",
+      "titleEn": "Teleport Waypoint",
+      "iconKey": "o3",
+      "typeCodes": ["o3"],
+      "rules": [
+        {
+          "exactZh": ["传送锚点"],
+          "iconIds": [49]
+        }
+      ]
+    },
+    {
+      "key": "domain",
+      "group": "waypoints",
+      "titleRu": "Подземелье",
+      "titleEn": "Domain",
+      "iconKey": "o154",
+      "typeCodes": ["o154"],
+      "rules": [
+        {
+          "includeTypeIds": [2],
+          "exactZh": ["秘境", "奖励秘境"],
+          "iconIds": [50, 51]
+        }
+      ]
+    },
+    {
+      "key": "shrine_of_depths",
+      "group": "waypoints",
+      "titleRu": "Усыпальница глубин",
+      "titleEn": "Shrine of Depths",
+      "iconKey": "o8",
+      "featured": true,
+      "typeCodes": ["o8"],
+      "rules": [
+        {
+          "containsZh": ["地灵龛", "月灵龛"],
+          "iconIds": [1242, 1243, 1254, 324, 633, 827, 1162, 1314, 282]
+        }
+      ]
+    },
+
+    {
+      "key": "crimson_agate",
+      "group": "exploration",
+      "titleRu": "Багровый агат",
+      "titleEn": "Crimson Agate",
+      "iconKey": "o141",
+      "typeCodes": ["o141"],
+      "rules": [
+        {
+          "exactZh": ["绯红玉髓", "内有「绯红玉髓」"],
+          "iconIds": [5]
+        }
+      ]
+    },
+    {
+      "key": "lumenspar",
+      "group": "exploration",
+      "titleRu": "Светоносный кристалл",
+      "titleEn": "Lumenspar",
+      "iconKey": "o357",
+      "typeCodes": ["o357"],
+      "rules": [
+        {
+          "exactZh": ["流明晶石", "流明石原矿"],
+          "iconIds": [248, 772]
+        }
+      ]
+    },
+    {
+      "key": "spirit_carp",
+      "group": "exploration",
+      "titleRu": "Духовный карп",
+      "titleEn": "Spirit Carp",
+      "iconKey": "o554",
+      "typeCodes": ["o554"],
+      "rules": [
+        {
+          "exactZh": ["苍灵鲤"],
+          "iconIds": [676]
+        }
+      ]
+    },
+    {
+      "key": "plume_of_purifying_light",
+      "group": "exploration",
+      "titleRu": "Оперенье очищающего света",
+      "titleEn": "Plume of Purifying Light",
+      "iconKey": "o470",
+      "typeCodes": ["o480"],
+      "rules": [
+        {
+          "exactZh": ["净光翎"],
+          "iconIds": [526]
+        }
+      ]
+    },
+    {
+      "key": "local_legend",
+      "group": "exploration",
+      "titleRu": "Местная легенда",
+      "titleEn": "Local Legend",
+      "iconKey": "o547",
+      "typeCodes": ["o547"],
+      "rules": [
+        {
+          "exactZh": ["地方传奇"],
+          "iconIds": [770]
+        }
+      ]
+    },
+    {
+      "key": "viewpoint",
+      "group": "exploration",
+      "titleRu": "Точка обзора",
+      "titleEn": "Viewpoint",
+      "iconKey": "o85",
+      "typeCodes": ["o85"],
+      "rules": [
+        {
+          "exactZh": ["观景点"],
+          "iconIds": [40]
+        }
+      ]
+    },
+    {
+      "key": "radiant_spincrystal",
+      "group": "exploration",
+      "titleRu": "Лучистый кристалл",
+      "titleEn": "Radiant Spincrystal",
+      "iconKey": "o356",
+      "typeCodes": ["o356"],
+      "rules": [
+        {
+          "exactZh": ["旋曜玉帛"],
+          "iconIds": [32]
+        }
+      ]
+    },
+    {
+      "key": "investigation_artifact",
+      "group": "exploration",
+      "titleRu": "Точка осмотра: артефакты",
+      "titleEn": "Artifact Investigation",
+      "iconKey": "o114",
+      "typeCodes": ["o114"],
+      "rules": [
+        {
+          "exactZh": ["圣遗物调查点"]
+        }
+      ]
+    },
+    {
+      "key": "investigation_mora",
+      "group": "exploration",
+      "titleRu": "Точка осмотра: Мора",
+      "titleEn": "Mora Investigation",
+      "iconKey": "o127",
+      "typeCodes": ["o127"],
+      "rules": [
+        {
+          "exactZh": ["摩拉调查点"]
+        }
+      ]
+    },
+    {
+      "key": "cave_entrance",
+      "group": "exploration",
+      "titleRu": "Вход в пещеру",
+      "titleEn": "Cave Entrance",
+      "iconKey": "o410",
+      "rules": [
+        {
+          "exactZh": ["洞口"],
+          "iconIds": [339]
+        }
+      ]
+    },
+    {
+      "key": "books_recipes",
+      "group": "exploration",
+      "titleRu": "Книги и рецепты",
+      "titleEn": "Books & Recipes",
+      "iconKey": "o111",
+      "typeCodes": ["o111", "o112"],
+      "rules": [
+        {
+          "includeTypeIds": [2],
+          "exactZh": ["书籍", "食谱"]
+        }
+      ]
+    },
+
+    {
+      "key": "world_quest",
+      "group": "quests",
+      "titleRu": "Задание мира",
+      "titleEn": "World Quest",
+      "iconKey": "o52",
+      "typeCodes": ["o52"],
+      "rules": [
+        {
+          "exactZh": ["世界任务"],
+          "iconIds": [30, 144]
+        }
+      ]
+    },
+    {
+      "key": "random_event",
+      "group": "quests",
+      "titleRu": "Случайное поручение",
+      "titleEn": "Random Event",
+      "iconKey": "o52",
+      "rules": [
+        {
+          "exactZh": ["突发委托"],
+          "iconIds": [31]
+        }
+      ]
+    },
+    {
+      "key": "shop_npc",
+      "group": "quests",
+      "titleRu": "Магазин",
+      "titleEn": "Shop",
+      "iconKey": "o127",
+      "rules": [
+        {
+          "exactZh": ["商店"],
+          "iconIds": [41]
+        }
+      ]
+    },
+
+    {
+      "key": "local_specialty",
+      "group": "specialty",
+      "titleRu": "Все диковинки",
+      "titleEn": "All Local Specialties",
+      "iconKey": "o29",
+      "isBroad": true,
+      "featured": true,
+      "rules": [
+        {
+          "includeTypeIds": [3]
+        }
+      ]
+    },
+
+    {
+      "key": "ore_all",
+      "group": "materials",
+      "titleRu": "Вся руда",
+      "titleEn": "All Ore",
+      "iconKey": "o16",
+      "isBroad": true,
+      "featured": true,
+      "rules": [
+        {
+          "includeTypeIds": [4]
+        }
+      ]
+    },
+    {
+      "key": "crystal_chunk",
+      "group": "materials",
+      "titleRu": "Обломок кристалла и аналоги",
+      "titleEn": "Crystal Chunk & Variants",
+      "iconKey": "o16",
+      "typeCodes": ["o16", "o202"],
+      "rules": [
+        {
+          "includeTypeIds": [4],
+          "exactZh": ["水晶矿", "萃凝晶矿", "紫晶矿", "虹滴晶矿"]
+        }
+      ]
+    },
+    {
+      "key": "white_iron",
+      "group": "materials",
+      "titleRu": "Белое железо и звёздное серебро",
+      "titleEn": "White Iron & Starsilver",
+      "iconKey": "o15",
+      "typeCodes": ["o15", "o139"],
+      "rules": [
+        {
+          "includeTypeIds": [4],
+          "exactZh": ["白铁矿", "星银矿石"]
+        }
+      ]
+    },
+    {
+      "key": "iron_chunk",
+      "group": "materials",
+      "titleRu": "Обломок железа",
+      "titleEn": "Iron Chunk",
+      "iconKey": "o172",
+      "typeCodes": ["o172"],
+      "rules": [
+        {
+          "includeTypeIds": [4],
+          "exactZh": ["铁矿"]
+        }
+      ]
+    },
+    {
+      "key": "magical_crystal",
+      "group": "materials",
+      "titleRu": "Магический кристалл",
+      "titleEn": "Magical Crystal Chunk",
+      "iconKey": "o80",
+      "typeCodes": ["o80"],
+      "rules": [
+        {
+          "includeTypeIds": [4],
+          "exactZh": ["魔晶矿"]
+        }
+      ]
+    },
+    {
+      "key": "crystal_core",
+      "group": "materials",
+      "titleRu": "Кристальная бабочка",
+      "titleEn": "Crystal Core",
+      "iconKey": "o90",
+      "typeCodes": ["o90"],
+      "rules": [
+        {
+          "containsZh": ["晶蝶"]
+        }
+      ]
+    },
+    {
+      "key": "wood_all",
+      "group": "materials",
+      "titleRu": "Древесина",
+      "titleEn": "Wood",
+      "iconKey": "o180",
+      "rules": [
+        {
+          "includeTypeIds": [8],
+          "containsZh": ["木", "竹"]
+        }
+      ]
+    },
+    {
+      "key": "cooking_ingredients",
+      "group": "materials",
+      "titleRu": "Ингредиенты",
+      "titleEn": "Cooking Ingredients",
+      "iconKey": "o130",
+      "typeCodes": ["o130"],
+      "rules": [
+        {
+          "includeTypeIds": [6]
+        }
+      ]
+    },
+    {
+      "key": "materials_other",
+      "group": "materials",
+      "titleRu": "Материалы",
+      "titleEn": "Materials",
+      "iconKey": "o74",
+      "rules": [
+        {
+          "includeTypeIds": [7]
+        }
+      ]
+    },
+
+    {
+      "key": "enemies_all",
+      "group": "enemies",
+      "titleRu": "Все враги",
+      "titleEn": "All Enemies",
+      "iconKey": "o55",
+      "isBroad": true,
+      "rules": [
+        {
+          "includeTypeIds": [5]
+        }
+      ]
+    },
+    {
+      "key": "bosses_elite",
+      "group": "enemies",
+      "titleRu": "Элитные враги и стражи",
+      "titleEn": "Elite Enemies",
+      "iconKey": "o27",
+      "typeCodes": ["o27", "o28", "o24", "o25", "o26"],
+      "rules": [
+        {
+          "includeTypeIds": [5],
+          "containsZh": [
+            "遗迹守卫",
+            "遗迹猎者",
+            "遗迹重机",
+            "遗迹龙兽",
+            "遗迹机兵",
+            "深渊法师",
+            "深渊使徒",
+            "深渊咏者",
+            "债务处理人",
+            "雷萤术士",
+            "冰萤术士",
+            "藏镜仕女",
+            "愚人众·役人",
+            "丘丘王",
+            "幼岩龙蜥",
+            "岩龙蜥",
+            "深海龙蜥",
+            "圣骸兽",
+            "兽境猎犬",
+            "黑蛇骑士",
+            "海乱鬼",
+            "浊水幻灵",
+            "玄文兽",
+            "秘源机兵"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package io.github.d3tal.luxin.ui.presets
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -46,17 +48,23 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +75,7 @@ import io.github.d3tal.luxin.data.KongyingItem
 import io.github.d3tal.luxin.data.LocalizedNameResolver
 import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.StarterPresetKind
+import io.github.d3tal.luxin.data.filters.BroadFilterIndex
 import io.github.d3tal.luxin.ui.components.ChipShape
 import io.github.d3tal.luxin.ui.components.EmptyState
 import io.github.d3tal.luxin.ui.components.GoldProgressBar
@@ -121,7 +130,7 @@ fun PresetsScreen(
                     icon = Icons.Default.FilterList,
                     title = "Нет сохранённых пресетов",
                     message = if (hasCatalog) {
-                        "Добавьте готовый стартовый пресет или соберите свой список предметов."
+                        "Добавьте готовый стартовый пресет или соберите свой набор категорий и предметов."
                     } else {
                         "Синхронизируйте базу Kongying в настройках, чтобы добавить стартовые пресеты или создать свой."
                     }
@@ -223,11 +232,12 @@ private fun PresetCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val subtitle = if (counts != null && counts.total > 0) {
-                    "${counts.collected} / ${counts.total} · предметов: ${preset.itemIds.size}"
-                } else {
-                    "Предметов: ${preset.itemIds.size}"
+                val metaParts = buildList {
+                    if (counts != null && counts.total > 0) add("${counts.collected} / ${counts.total}")
+                    if (preset.filterKeys.isNotEmpty()) add("категорий: ${preset.filterKeys.size}")
+                    if (preset.itemIds.isNotEmpty()) add("предметов: ${preset.itemIds.size}")
                 }
+                val subtitle = if (metaParts.isNotEmpty()) metaParts.joinToString(" · ") else "Пустой пресет"
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -260,10 +270,16 @@ private fun PresetCard(
     }
 }
 
-private data class EditorCatalogItem(
-    val item: KongyingItem,
+private data class DeduplicatedCatalogGroup(
+    val key: String,
+    val representative: KongyingItem,
+    val allItemIds: List<Long>,
     val localizedName: String,
-    val areaName: String,
+    val areaCount: Int,
+    val singleAreaName: String?,
+    val typeIds: Set<Long>,
+    val collected: Int,
+    val total: Int,
     val searchKey: String
 )
 
@@ -274,20 +290,24 @@ private data class TypeFilterOption(
 )
 
 /**
- * Full-screen preset editor (Stage 6A.1): search, category/type filter chips, item icons,
- * mini "collected / total" counters, and inline manual RU renaming.
+ * Full-screen preset editor with broad categories tab (default) and
+ * name-deduplicated individual items tab (so one item spans all 37 sub-regions in a single row).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PresetEditorScreen(
     initialName: String,
     initialItemIds: Set<Long>,
+    initialFilterKeys: Set<String>,
     isCreating: Boolean,
     allItems: List<KongyingItem>,
     allAreas: List<KongyingArea>,
+    broadFilterIndex: BroadFilterIndex,
+    broadFilterCounts: Map<String, CountPair>,
     itemCounts: Map<Long, CountPair>,
     manualOverrides: Map<Pair<String, Long>, String>,
     onDismiss: () -> Unit,
-    onSave: (name: String, itemIds: Set<Long>) -> Unit,
+    onSave: (name: String, itemIds: Set<Long>, filterKeys: Set<String>) -> Unit,
     onRenameItem: (itemId: Long, newName: String) -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -295,13 +315,19 @@ fun PresetEditorScreen(
     val context = LocalContext.current
     val ruCatalog = remember { LocalizedNameResolver.ruCatalog(context) }
     val iconCatalog = remember { MapIconRepository.catalog(context) }
+    val catalog = broadFilterIndex.catalog
 
     var presetName by remember(initialName) { mutableStateOf(initialName) }
     var selectedIds by remember(initialItemIds) { mutableStateOf(initialItemIds) }
+    var selectedFilterKeys by remember(initialFilterKeys) { mutableStateOf(initialFilterKeys) }
+    // Default to Categories tab unless editing an older item-only preset with no broad keys.
+    var editorTab by remember(isCreating, initialFilterKeys, initialItemIds) {
+        mutableIntStateOf(if (!isCreating && initialFilterKeys.isEmpty() && initialItemIds.isNotEmpty()) 1 else 0)
+    }
     var query by remember { mutableStateOf("") }
     var onlySelected by remember { mutableStateOf(false) }
     var selectedTypeId by remember { mutableStateOf<Long?>(null) }
-    var renamingItem by remember { mutableStateOf<EditorCatalogItem?>(null) }
+    var renamingItem by remember { mutableStateOf<DeduplicatedCatalogGroup?>(null) }
 
     val areaNamesById = remember(allAreas, manualOverrides) {
         allAreas.associate { area ->
@@ -309,10 +335,55 @@ fun PresetEditorScreen(
         }
     }
 
-    val typeOptions = remember(allItems, manualOverrides) {
-        val freq = HashMap<Long, Int>()
+    // Group 5,130 per-area Kongying items by localized display name (~1,193 rows instead of 5,130 duplicates).
+    val groupedItems = remember(allItems, areaNamesById, itemCounts, manualOverrides) {
+        val buckets = LinkedHashMap<String, MutableList<KongyingItem>>(1280)
         for (item in allItems) {
-            for (tid in item.typeIdList) {
+            val locName = LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
+            val normKey = locName.trim().lowercase()
+            buckets.getOrPut(normKey) { ArrayList(4) }.add(item)
+        }
+        buckets.entries.map { (normKey, list) ->
+            val rep = list.minBy { it.id }
+            val locName = LocalizedNameResolver.resolveItemName(rep, manualOverrides, ruCatalog, iconCatalog)
+            val ids = list.map { it.id }
+            val typeSet = HashSet<Long>()
+            val areaIds = HashSet<Long>()
+            var sumCollected = 0
+            var sumTotal = 0
+            val zhHint = HashSet<String>()
+            val areaHints = HashSet<String>()
+            for (it in list) {
+                typeSet.addAll(it.typeIdList)
+                areaIds.add(it.areaId)
+                zhHint.add(it.name)
+                areaNamesById[it.areaId]?.let { an -> areaHints.add(an) }
+                val c = itemCounts[it.id]
+                if (c != null) {
+                    sumCollected += c.collected
+                    sumTotal += c.total
+                }
+            }
+            val enHint = iconCatalog.nameForIconId(rep.iconId).orEmpty()
+            DeduplicatedCatalogGroup(
+                key = normKey,
+                representative = rep,
+                allItemIds = ids,
+                localizedName = locName,
+                areaCount = areaIds.size,
+                singleAreaName = if (areaIds.size == 1) areaNamesById[rep.areaId] else null,
+                typeIds = typeSet,
+                collected = sumCollected,
+                total = sumTotal,
+                searchKey = "$locName $enHint ${zhHint.joinToString(" ")} ${areaHints.joinToString(" ")}".lowercase()
+            )
+        }.sortedWith(compareByDescending<DeduplicatedCatalogGroup> { it.total }.thenBy { it.localizedName.lowercase() })
+    }
+
+    val typeOptions = remember(groupedItems, manualOverrides) {
+        val freq = HashMap<Long, Int>()
+        for (group in groupedItems) {
+            for (tid in group.typeIds) {
                 freq[tid] = (freq[tid] ?: 0) + 1
             }
         }
@@ -325,28 +396,18 @@ fun PresetEditorScreen(
         }.sortedWith(compareByDescending<TypeFilterOption> { it.count }.thenBy { it.label.lowercase() })
     }
 
-    val displayItems = remember(allItems, areaNamesById, manualOverrides) {
-        allItems.map { item ->
-            val locName = LocalizedNameResolver.resolveItemName(item, manualOverrides, ruCatalog, iconCatalog)
-            val areaName = areaNamesById[item.areaId] ?: "Область #${item.areaId}"
-            val enHint = iconCatalog.nameForIconId(item.iconId).orEmpty()
-            EditorCatalogItem(
-                item = item,
-                localizedName = locName,
-                areaName = areaName,
-                searchKey = "$locName $enHint ${item.name} $areaName ${item.id}".lowercase()
-            )
-        }.sortedWith(compareBy<EditorCatalogItem> { it.localizedName.lowercase() }.thenBy { it.areaName })
-    }
-
-    val filteredItems = remember(displayItems, query, onlySelected, selectedIds, selectedTypeId) {
+    val filteredGroups = remember(groupedItems, query, onlySelected, selectedIds, selectedTypeId) {
         val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val activeType = selectedTypeId
-        displayItems.filter { entry ->
-            if (onlySelected && entry.item.id !in selectedIds) return@filter false
-            if (activeType != null && activeType !in entry.item.typeIdList) return@filter false
+        groupedItems.filter { entry ->
+            if (onlySelected && entry.allItemIds.none { it in selectedIds }) return@filter false
+            if (activeType != null && activeType !in entry.typeIds) return@filter false
             tokens.all { tok -> tok in entry.searchKey }
         }
+    }
+
+    val queryTokens = remember(query) {
+        query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     }
 
     val hasActiveFilter = query.isNotBlank() || selectedTypeId != null
@@ -378,7 +439,13 @@ fun PresetEditorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Button(
-                    onClick = { onSave(presetName.trim().ifBlank { "Пресет" }, selectedIds) },
+                    onClick = {
+                        onSave(
+                            presetName.trim().ifBlank { "Пресет" },
+                            selectedIds,
+                            selectedFilterKeys
+                        )
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.padding(end = Spacing.s)
                 ) {
@@ -401,10 +468,39 @@ fun PresetEditorScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = editorTab == 0,
+                        onClick = { editorTab = 0 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        label = {
+                            Text(
+                                if (selectedFilterKeys.isNotEmpty()) "Категории (${selectedFilterKeys.size})"
+                                else "Категории",
+                                maxLines = 1
+                            )
+                        }
+                    )
+                    SegmentedButton(
+                        selected = editorTab == 1,
+                        onClick = { editorTab = 1 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        label = {
+                            Text(
+                                if (selectedIds.isNotEmpty()) "Предметы (${selectedIds.size})"
+                                else "Предметы",
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Поиск предметов и областей") },
+                    placeholder = {
+                        Text(if (editorTab == 0) "Поиск категорий и фей" else "Поиск предметов и областей")
+                    },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
@@ -421,161 +517,249 @@ fun PresetEditorScreen(
 
             Spacer(Modifier.height(Spacing.s))
 
-            // Selected + category/type filter chips
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = Spacing.l),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.s)
-            ) {
-                item(key = "selected_only") {
-                    FilterChip(
-                        selected = onlySelected,
-                        onClick = { onlySelected = !onlySelected },
-                        shape = ChipShape,
-                        label = { Text("Выбрано: ${selectedIds.size}") }
-                    )
-                }
-                if (typeOptions.isNotEmpty()) {
-                    item(key = "all_types") {
-                        FilterChip(
-                            selected = selectedTypeId == null,
-                            onClick = { selectedTypeId = null },
-                            shape = ChipShape,
-                            label = { Text("Все категории") }
-                        )
-                    }
-                    items(typeOptions, key = { it.typeId }) { opt ->
-                        FilterChip(
-                            selected = selectedTypeId == opt.typeId,
-                            onClick = {
-                                selectedTypeId = if (selectedTypeId == opt.typeId) null else opt.typeId
-                            },
-                            shape = ChipShape,
-                            label = { Text(opt.label) }
-                        )
-                    }
-                }
-            }
-
-            if (hasActiveFilter && filteredItems.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.l),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Найдено: ${filteredItems.size}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        selectedIds = selectedIds + filteredItems.map { it.item.id }
-                    }) {
-                        Text("+ Выбрать все")
-                    }
-                    TextButton(onClick = {
-                        selectedIds = selectedIds - filteredItems.mapTo(HashSet()) { it.item.id }
-                    }) {
-                        Text("− Снять")
-                    }
-                }
-            } else {
-                Spacer(Modifier.height(Spacing.xs))
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            if (allItems.isEmpty()) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    EmptyState(
-                        icon = Icons.Default.FilterList,
-                        title = "Каталог пуст",
-                        message = "Синхронизируйте базу Kongying на вкладке «Настройки», чтобы выбирать предметы."
-                    )
-                }
-            } else if (filteredItems.isEmpty()) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    EmptyState(
-                        icon = Icons.Default.Search,
-                        title = "Ничего не найдено",
-                        message = "Попробуйте изменить запрос или сбросить фильтр категории."
-                    ) {
-                        TextButton(onClick = {
-                            query = ""
-                            selectedTypeId = null
-                            onlySelected = false
-                        }) {
-                            Text("Сбросить фильтры")
-                        }
-                    }
-                }
-            } else {
+            if (editorTab == 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = Spacing.xl)
+                    contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.s),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(filteredItems, key = { it.item.id }) { entry ->
-                        val checked = entry.item.id in selectedIds
-                        val counts = itemCounts[entry.item.id]
-                        val iconBitmap = remember(entry.item.iconId) {
-                            MapIconRepository.getBitmapForIconId(context, entry.item.iconId)?.asImageBitmap()
+                    for (group in catalog.sortedGroups) {
+                        val groupFilters = catalog.filtersByGroup[group.key].orEmpty().filter { flt ->
+                            if (queryTokens.isEmpty()) true
+                            else {
+                                val hay = "${flt.titleRu} ${flt.titleEn} ${group.titleRu} ${flt.key}".lowercase()
+                                queryTokens.all { it in hay }
+                            }
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable {
-                                    selectedIds = if (checked) selectedIds - entry.item.id
-                                    else selectedIds + entry.item.id
-                                }
-                                .padding(horizontal = Spacing.s, vertical = Spacing.xs),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { isChecked ->
-                                    selectedIds = if (isChecked) selectedIds + entry.item.id
-                                    else selectedIds - entry.item.id
-                                }
+                        if (groupFilters.isEmpty()) continue
+                        item(key = "ed_grp_${group.key}") {
+                            Text(
+                                text = group.titleRu.uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = Spacing.s)
                             )
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(Modifier.width(Spacing.m))
+                        }
+                        items(groupFilters, key = { "ed_flt_${it.key}" }) { filter ->
+                            val isChild = catalog.filtersByGroup[group.key].orEmpty().any { filter.key in it.children }
+                            val checked = broadFilterIndex.isFilterEffectiveEnabled(filter.key, selectedFilterKeys)
+                            val counts = broadFilterCounts[filter.key]
+                            val iconBitmap = remember(filter.iconKey) {
+                                MapIconRepository.getBitmapForKey(context, filter.iconKey)?.asImageBitmap()
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.localizedName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = if (isChild) 18.dp else 0.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        selectedFilterKeys = broadFilterIndex.toggleFilterKey(selectedFilterKeys, filter.key)
+                                    }
+                                    .padding(horizontal = Spacing.xs, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedFilterKeys = broadFilterIndex.toggleFilterKey(selectedFilterKeys, filter.key)
+                                    }
                                 )
-                                val meta = if (counts != null && counts.total > 0) {
-                                    "${entry.areaName} · ${counts.collected} / ${counts.total}"
-                                } else {
-                                    entry.areaName
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Spacer(Modifier.width(Spacing.s))
                                 }
-                                Text(
-                                    text = meta,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = filter.titleRu,
+                                        style = if (filter.isBroad) MaterialTheme.typography.titleSmall
+                                        else MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (counts != null && counts.total > 0) {
+                                        Text(
+                                            text = "${counts.collected} / ${counts.total}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
-                            IconButton(onClick = { renamingItem = entry }) {
-                                Icon(
-                                    imageVector = Icons.Default.Translate,
-                                    contentDescription = "Изменить русское название",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                        }
+                    }
+                }
+            } else {
+                // Selected + category/type filter chips for deduplicated items
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = Spacing.l),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s)
+                ) {
+                    item(key = "selected_only") {
+                        FilterChip(
+                            selected = onlySelected,
+                            onClick = { onlySelected = !onlySelected },
+                            shape = ChipShape,
+                            label = { Text("Выбрано: ${selectedIds.size}") }
+                        )
+                    }
+                    if (typeOptions.isNotEmpty()) {
+                        item(key = "all_types") {
+                            FilterChip(
+                                selected = selectedTypeId == null,
+                                onClick = { selectedTypeId = null },
+                                shape = ChipShape,
+                                label = { Text("Все типы") }
+                            )
+                        }
+                        items(typeOptions, key = { it.typeId }) { opt ->
+                            FilterChip(
+                                selected = selectedTypeId == opt.typeId,
+                                onClick = {
+                                    selectedTypeId = if (selectedTypeId == opt.typeId) null else opt.typeId
+                                },
+                                shape = ChipShape,
+                                label = { Text(opt.label) }
+                            )
+                        }
+                    }
+                }
+
+                if (hasActiveFilter && filteredGroups.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.l),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Найдено: ${filteredGroups.size}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            selectedIds = selectedIds + filteredGroups.flatMap { it.allItemIds }
+                        }) {
+                            Text("+ Выбрать все")
+                        }
+                        TextButton(onClick = {
+                            selectedIds = selectedIds - filteredGroups.flatMapTo(HashSet()) { it.allItemIds }
+                        }) {
+                            Text("− Снять")
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(Spacing.xs))
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                if (allItems.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        EmptyState(
+                            icon = Icons.Default.FilterList,
+                            title = "Каталог пуст",
+                            message = "Синхронизируйте базу Kongying на вкладке «Настройки», чтобы выбирать предметы."
+                        )
+                    }
+                } else if (filteredGroups.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        EmptyState(
+                            icon = Icons.Default.Search,
+                            title = "Ничего не найдено",
+                            message = "Попробуйте изменить запрос или сбросить фильтр типа."
+                        ) {
+                            TextButton(onClick = {
+                                query = ""
+                                selectedTypeId = null
+                                onlySelected = false
+                            }) {
+                                Text("Сбросить фильтры")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = Spacing.xl)
+                    ) {
+                        items(filteredGroups, key = { it.key }) { entry ->
+                            val selectedInGroup = entry.allItemIds.count { it in selectedIds }
+                            val allChecked = selectedInGroup == entry.allItemIds.size
+                            val iconBitmap = remember(entry.representative.iconId) {
+                                MapIconRepository.getBitmapForIconId(context, entry.representative.iconId)?.asImageBitmap()
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clickable {
+                                        selectedIds = if (allChecked) selectedIds - entry.allItemIds.toSet()
+                                        else selectedIds + entry.allItemIds
+                                    }
+                                    .padding(horizontal = Spacing.s, vertical = Spacing.xs),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = allChecked,
+                                    onCheckedChange = { isChecked ->
+                                        selectedIds = if (isChecked) selectedIds + entry.allItemIds
+                                        else selectedIds - entry.allItemIds.toSet()
+                                    }
                                 )
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(Modifier.width(Spacing.m))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.localizedName,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val areaLabel = when {
+                                        entry.singleAreaName != null -> entry.singleAreaName
+                                        selectedInGroup in 1 until entry.allItemIds.size ->
+                                            "выбрано $selectedInGroup из ${entry.allItemIds.size} обл."
+                                        else -> "областей: ${entry.areaCount}"
+                                    }
+                                    val meta = if (entry.total > 0) {
+                                        "$areaLabel · ${entry.collected} / ${entry.total}"
+                                    } else {
+                                        areaLabel
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { renamingItem = entry }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = "Изменить русское название",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -585,14 +769,14 @@ fun PresetEditorScreen(
     }
 
     renamingItem?.let { target ->
-        var editedName by remember(target.item.id) { mutableStateOf(target.localizedName) }
+        var editedName by remember(target.representative.id) { mutableStateOf(target.localizedName) }
         AlertDialog(
             onDismissRequest = { renamingItem = null },
             title = { Text("Переименовать предмет") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     Text(
-                        text = "Оригинал: ${target.item.name}",
+                        text = "Оригинал: ${target.representative.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -612,7 +796,9 @@ fun PresetEditorScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onRenameItem(target.item.id, editedName)
+                    for (id in target.allItemIds) {
+                        onRenameItem(id, editedName)
+                    }
                     renamingItem = null
                 }) { Text("Сохранить") }
             },

@@ -1,5 +1,6 @@
 package io.github.d3tal.luxin.overlay
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Map
@@ -41,18 +44,25 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.d3tal.luxin.capture.CaptureResult
 import io.github.d3tal.luxin.data.FilterPresetSummary
+import io.github.d3tal.luxin.data.MapIconRepository
 import io.github.d3tal.luxin.data.OverlayDataSnapshot
+import io.github.d3tal.luxin.data.filters.BroadFilterIndex
 import io.github.d3tal.luxin.tracker.BigMapMarkerWithLayer
 import io.github.d3tal.luxin.tracker.LiveTrackingState
 import io.github.d3tal.luxin.tracker.formatTrackingHud
@@ -68,6 +78,8 @@ data class OverlayPanelCallbacks(
     val onToggleQuickCollect: () -> Unit,
     val onToggleBigMapLayer: () -> Unit,
     val onToggleShowCollected: () -> Unit,
+    val onToggleBroadFilter: (String) -> Unit,
+    val onClearAllFilters: () -> Unit,
     val onTogglePreset: (Long) -> Unit,
     val onDisableAllPresets: () -> Unit,
     val onSelectMarker: (PickedBigMapMarker?) -> Unit,
@@ -168,6 +180,8 @@ fun OverlayPanelHost(
                 modifier = panelModifier,
                 uiState = uiState,
                 presets = dataSnapshot.presets,
+                activeBroadFilterKeys = dataSnapshot.activeBroadFilterKeys,
+                broadFilterIndex = dataSnapshot.broadFilterIndex,
                 callbacks = callbacks
             )
             ActiveOverlayPanel.CALIBRATION -> OverlayCalibrationPanel(
@@ -589,14 +603,23 @@ private fun OverlayFiltersPanel(
     modifier: Modifier,
     uiState: OverlayUiState,
     presets: List<FilterPresetSummary>,
+    activeBroadFilterKeys: Set<String>,
+    broadFilterIndex: BroadFilterIndex,
     callbacks: OverlayPanelCallbacks
 ) {
+    val context = LocalContext.current
+    var showPresetsTab by remember { mutableStateOf(false) }
+    var expandedGroups by remember { mutableStateOf(setOf("puzzles", "seelie", "chests", "oculi")) }
+    val activePresetCount = presets.count { it.enabled }
+    val totalActive = activeBroadFilterKeys.size + activePresetCount
+    val catalog = broadFilterIndex.catalog
+
     OverlayCardFrame(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OverlayPanelHeader(
                 title = "Фильтры",
@@ -605,7 +628,6 @@ private fun OverlayFiltersPanel(
             )
 
             // Layers section
-            Text(text = "Слои", style = LuxinOverlayTypography.Caption)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -644,19 +666,18 @@ private fun OverlayFiltersPanel(
 
             HorizontalDivider(color = LuxinOverlayColors.Divider)
 
-            // Presets section
-            val activeCount = presets.count { it.enabled }
+            // Active status + reset
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (activeCount == 0) "Пресеты · показаны все метки"
-                    else "Пресеты · активно $activeCount",
+                    text = if (totalActive == 0) "Показаны все метки"
+                    else "Активно фильтров: $totalActive",
                     style = LuxinOverlayTypography.Caption,
                     modifier = Modifier.weight(1f)
                 )
-                if (activeCount > 0) {
+                if (totalActive > 0) {
                     Text(
                         text = "Показать все",
                         style = LuxinOverlayTypography.Caption.copy(
@@ -665,99 +686,284 @@ private fun OverlayFiltersPanel(
                         ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = callbacks.onDisableAllPresets)
+                            .clickable(onClick = callbacks.onClearAllFilters)
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            if (presets.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LuxinOverlayColors.CardSurface)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            // Tab switcher: Категории (broad toggles) | Пресеты
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OverlaySegmentTab(
+                    modifier = Modifier.weight(1f),
+                    label = if (activeBroadFilterKeys.isNotEmpty()) "Категории (${activeBroadFilterKeys.size})" else "Категории",
+                    selected = !showPresetsTab,
+                    onClick = { showPresetsTab = false }
+                )
+                OverlaySegmentTab(
+                    modifier = Modifier.weight(1f),
+                    label = if (activePresetCount > 0) "Пресеты ($activePresetCount)" else "Пресеты",
+                    selected = showPresetsTab,
+                    onClick = { showPresetsTab = true }
+                )
+            }
+
+            if (!showPresetsTab) {
+                if (catalog.sortedGroups.isEmpty()) {
                     Text(
-                        text = "Пресеты пока не созданы. Синхронизируйте базу Kongying или соберите свой набор в приложении.",
+                        text = "Синхронизируйте базу меток в приложении, чтобы включать категории.",
                         style = LuxinOverlayTypography.Caption
                     )
-                    OverlaySmallButton(
-                        label = "Настроить в приложении",
-                        modifier = Modifier.fillMaxWidth(),
-                        accent = true,
-                        onClick = callbacks.onOpenApp
-                    )
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (preset in presets) {
-                        val shape = RoundedCornerShape(12.dp)
-                        val bg = if (preset.enabled) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
-                        val border = if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .clip(shape)
-                                .background(bg)
-                                .border(1.dp, border, shape)
-                                .clickable { callbacks.onTogglePreset(preset.id) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (group in catalog.sortedGroups) {
+                            val groupFilters = catalog.filtersByGroup[group.key].orEmpty()
+                            if (groupFilters.isEmpty()) continue
+                            val expanded = group.key in expandedGroups
+                            val activeInGroup = groupFilters.count {
+                                broadFilterIndex.isFilterEffectiveEnabled(it.key, activeBroadFilterKeys)
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (preset.enabled) LuxinOverlayColors.GoldAccent
-                                        else LuxinOverlayColors.PanelSurfaceSolid
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder,
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(LuxinOverlayColors.CardSurface.copy(alpha = 0.7f))
+                                    .clickable {
+                                        expandedGroups = if (expanded) expandedGroups - group.key
+                                        else expandedGroups + group.key
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (preset.enabled) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = LuxinOverlayColors.PanelSurfaceSolid,
-                                        modifier = Modifier.size(14.dp)
+                                Text(
+                                    text = group.titleRu,
+                                    style = LuxinOverlayTypography.Title.copy(
+                                        color = if (activeInGroup > 0) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CreamText
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (activeInGroup > 0) {
+                                    Text(
+                                        text = "$activeInGroup",
+                                        style = LuxinOverlayTypography.Mono.copy(color = LuxinOverlayColors.GoldAccent)
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Icon(
+                                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = LuxinOverlayColors.CreamMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            if (expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    for (filter in groupFilters) {
+                                        val isChild = groupFilters.any { filter.key in it.children }
+                                        val enabled = broadFilterIndex.isFilterEffectiveEnabled(
+                                            filter.key,
+                                            activeBroadFilterKeys
+                                        )
+                                        val iconBitmap = remember(filter.iconKey) {
+                                            MapIconRepository.getBitmapForKey(context, filter.iconKey)?.asImageBitmap()
+                                        }
+                                        val shape = RoundedCornerShape(10.dp)
+                                        val bg = if (enabled) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
+                                        val border = if (enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = if (isChild) 12.dp else 0.dp)
+                                                .heightIn(min = 40.dp)
+                                                .clip(shape)
+                                                .background(bg)
+                                                .border(1.dp, border, shape)
+                                                .clickable { callbacks.onToggleBroadFilter(filter.key) }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (iconBitmap != null) {
+                                                Image(
+                                                    bitmap = iconBitmap,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Text(
+                                                text = filter.titleRu,
+                                                style = LuxinOverlayTypography.Body.copy(
+                                                    color = if (enabled) LuxinOverlayColors.CreamText else LuxinOverlayColors.CreamSecondary,
+                                                    fontWeight = if (enabled || filter.isBroad) FontWeight.SemiBold else FontWeight.Normal
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (enabled) LuxinOverlayColors.GoldAccent
+                                                        else LuxinOverlayColors.PanelSurfaceSolid
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder,
+                                                        CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (enabled) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = LuxinOverlayColors.PanelSurfaceSolid,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = preset.name,
-                                style = LuxinOverlayTypography.Body.copy(
-                                    color = if (preset.enabled) LuxinOverlayColors.CreamText else LuxinOverlayColors.CreamSecondary,
-                                    fontWeight = if (preset.enabled) FontWeight.SemiBold else FontWeight.Normal
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "${preset.itemIds.size}",
-                                style = LuxinOverlayTypography.Mono
-                            )
                         }
                     }
                 }
-                OverlaySmallButton(
-                    label = "Редактор пресетов в приложении",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = callbacks.onOpenApp
-                )
+            } else {
+                if (presets.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LuxinOverlayColors.CardSurface)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Пресеты пока не созданы. Соберите свой набор в приложении.",
+                            style = LuxinOverlayTypography.Caption
+                        )
+                        OverlaySmallButton(
+                            label = "Настроить в приложении",
+                            modifier = Modifier.fillMaxWidth(),
+                            accent = true,
+                            onClick = callbacks.onOpenApp
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (preset in presets) {
+                            val shape = RoundedCornerShape(12.dp)
+                            val bg = if (preset.enabled) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
+                            val border = if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .clip(shape)
+                                    .background(bg)
+                                    .border(1.dp, border, shape)
+                                    .clickable { callbacks.onTogglePreset(preset.id) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (preset.enabled) LuxinOverlayColors.GoldAccent
+                                            else LuxinOverlayColors.PanelSurfaceSolid
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (preset.enabled) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorder,
+                                            CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (preset.enabled) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = LuxinOverlayColors.PanelSurfaceSolid,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = preset.name,
+                                    style = LuxinOverlayTypography.Body.copy(
+                                        color = if (preset.enabled) LuxinOverlayColors.CreamText else LuxinOverlayColors.CreamSecondary,
+                                        fontWeight = if (preset.enabled) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                val badgeCount = if (preset.filterKeys.isNotEmpty() && preset.itemIds.isEmpty()) {
+                                    "${preset.filterKeys.size}"
+                                } else {
+                                    "${preset.itemIds.size + preset.filterKeys.size}"
+                                }
+                                Text(
+                                    text = badgeCount,
+                                    style = LuxinOverlayTypography.Mono
+                                )
+                            }
+                        }
+                    }
+                    OverlaySmallButton(
+                        label = "Редактор пресетов в приложении",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = callbacks.onOpenApp
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun OverlaySegmentTab(
+    modifier: Modifier,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (selected) LuxinOverlayColors.GoldSubtleFill else LuxinOverlayColors.CardSurface
+    val border = if (selected) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.GoldBorderSoft
+    Box(
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, border, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = LuxinOverlayTypography.Caption.copy(
+                color = if (selected) LuxinOverlayColors.GoldAccent else LuxinOverlayColors.CreamSecondary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

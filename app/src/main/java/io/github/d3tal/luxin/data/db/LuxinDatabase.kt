@@ -11,17 +11,20 @@ import androidx.room.RoomDatabase
         HiddenMarkerEntity::class,
         FilterPresetEntity::class,
         FilterPresetItemEntity::class,
+        FilterPresetKeyEntity::class,
+        ActiveBroadFilterEntity::class,
         LocalizedNameEntity::class,
         WishAccountEntity::class,
         WishRecordEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class LuxinDatabase : RoomDatabase() {
     abstract fun progressDao(): ProgressDao
     abstract fun hiddenMarkerDao(): HiddenMarkerDao
     abstract fun filterPresetDao(): FilterPresetDao
+    abstract fun activeBroadFilterDao(): ActiveBroadFilterDao
     abstract fun localizedNameDao(): LocalizedNameDao
     abstract fun wishDao(): WishDao
 

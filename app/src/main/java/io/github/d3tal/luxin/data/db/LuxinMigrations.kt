@@ -65,5 +65,26 @@ object LuxinMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+    /** v3 → v4: add `filter_preset_keys` and `active_broad_filters` for broad marker filters. */
+    val MIGRATION_3_4_STATEMENTS: List<String> = listOf(
+        "CREATE TABLE IF NOT EXISTS `filter_preset_keys` (" +
+            "`presetId` INTEGER NOT NULL, " +
+            "`filterKey` TEXT NOT NULL, " +
+            "PRIMARY KEY(`presetId`, `filterKey`), " +
+            "FOREIGN KEY(`presetId`) REFERENCES `filter_presets`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "CREATE INDEX IF NOT EXISTS `index_filter_preset_keys_presetId` ON `filter_preset_keys` (`presetId`)",
+        "CREATE INDEX IF NOT EXISTS `index_filter_preset_keys_filterKey` ON `filter_preset_keys` (`filterKey`)",
+        "CREATE TABLE IF NOT EXISTS `active_broad_filters` (" +
+            "`filterKey` TEXT NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`filterKey`))"
+    )
+
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            for (sql in MIGRATION_3_4_STATEMENTS) db.execSQL(sql)
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 }

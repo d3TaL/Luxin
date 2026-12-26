@@ -113,6 +113,35 @@ data class FilterPresetItemEntity(
     val kongyingItemId: Long
 )
 
+/** Broad filter key membership of a preset (e.g. `"puzzles_all"`, `"seelie"`), surviving region updates. */
+@Entity(
+    tableName = "filter_preset_keys",
+    primaryKeys = ["presetId", "filterKey"],
+    foreignKeys = [
+        ForeignKey(
+            entity = FilterPresetEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["presetId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["presetId"]),
+        Index(value = ["filterKey"])
+    ]
+)
+data class FilterPresetKeyEntity(
+    val presetId: Long,
+    val filterKey: String
+)
+
+/** Currently enabled quick broad marker filters (shared across Map & Overlay). */
+@Entity(tableName = "active_broad_filters")
+data class ActiveBroadFilterEntity(
+    @PrimaryKey val filterKey: String,
+    val updatedAt: Long = 0L
+)
+
 /** Localized display names decoupled from stable Kongying IDs. */
 @Entity(
     tableName = "localized_names",

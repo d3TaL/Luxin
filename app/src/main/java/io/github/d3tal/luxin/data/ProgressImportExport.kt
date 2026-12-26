@@ -61,7 +61,8 @@ data class BackupPreset(
     val name: String,
     val enabled: Boolean = false,
     val sortOrder: Int = 0,
-    val itemIds: List<Long> = emptyList()
+    val itemIds: List<Long> = emptyList(),
+    val filterKeys: List<String> = emptyList()
 )
 
 @Serializable
@@ -105,6 +106,7 @@ data class LuxinBackupPayload(
     val progress: List<BackupProgressItem> = emptyList(),
     val hiddenMarkers: List<BackupHiddenItem> = emptyList(),
     val presets: List<BackupPreset> = emptyList(),
+    val activeBroadFilters: List<String> = emptyList(),
     val localizedNames: List<BackupLocalizedName> = emptyList(),
     val wishAccounts: List<BackupWishAccount> = emptyList(),
     val wishRecords: List<BackupWishRecord> = emptyList()
@@ -126,7 +128,8 @@ data class ParsedImportPayload(
     val knownIdsChecked: Boolean,
     val externalStats: ExternalMapImportStats? = null,
     val wishAccounts: List<WishAccountEntity> = emptyList(),
-    val wishRecords: List<WishRecordEntity> = emptyList()
+    val wishRecords: List<WishRecordEntity> = emptyList(),
+    val activeBroadFilters: List<String> = emptyList()
 )
 
 data class ImportReport(
@@ -202,8 +205,8 @@ object ProgressImportExport {
     }
 
     private val luxinKnownTopKeys = setOf(
-        "schemaVersion", "exportedAt", "progress", "hiddenMarkers", "presets", "localizedNames",
-        "wishAccounts", "wishRecords"
+        "schemaVersion", "exportedAt", "progress", "hiddenMarkers", "presets", "activeBroadFilters",
+        "localizedNames", "wishAccounts", "wishRecords"
     )
 
     private val kongyingRecognizedKeys = setOf("Data_KYJG", "Time_KYJG", "markerIds", "marked", "markers", "collected")
@@ -215,7 +218,9 @@ object ProgressImportExport {
         localizedNames: List<LocalizedNameEntity>,
         nowMs: Long = System.currentTimeMillis(),
         wishAccounts: List<WishAccountEntity> = emptyList(),
-        wishRecords: List<WishRecordEntity> = emptyList()
+        wishRecords: List<WishRecordEntity> = emptyList(),
+        presetFilterKeysByPresetId: Map<Long, List<String>> = emptyMap(),
+        activeBroadFilters: List<String> = emptyList()
     ): String {
         val payload = LuxinBackupPayload(
             schemaVersion = LuxinBackupPayload.CURRENT_SCHEMA_VERSION,
@@ -229,9 +234,19 @@ object ProgressImportExport {
                     name = preset.name,
                     enabled = preset.enabled,
                     sortOrder = preset.sortOrder,
-                    itemIds = itemIds.distinct().sorted()
+                    itemIds = itemIds.distinct().sorted(),
+                    filterKeys = presetFilterKeysByPresetId[preset.id].orEmpty()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .sorted()
                 )
             },
+            activeBroadFilters = activeBroadFilters
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted(),
             localizedNames = localizedNames.map {
                 BackupLocalizedName(it.entityType, it.kongyingId, it.locale, it.name, it.source)
             },
@@ -372,7 +387,17 @@ object ProgressImportExport {
 
         val validPresets = payload.presets
             .filter { it.name.isNotBlank() }
-            .map { preset -> preset.copy(itemIds = preset.itemIds.filter { it > 0L }.distinct()) }
+            .map { preset ->
+                preset.copy(
+                    itemIds = preset.itemIds.filter { it > 0L }.distinct(),
+                    filterKeys = preset.filterKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                )
+            }
+
+        val validActiveBroadFilters = payload.activeBroadFilters
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
 
         val validNames = payload.localizedNames
             .filter { it.entityType.isNotBlank() && it.kongyingId > 0L && it.name.isNotBlank() }
@@ -420,7 +445,8 @@ object ProgressImportExport {
             skippedFieldsCount = skippedFields,
             knownIdsChecked = checkKnown,
             wishAccounts = validWishAccounts,
-            wishRecords = validWishRecords
+            wishRecords = validWishRecords,
+            activeBroadFilters = validActiveBroadFilters
         )
     }
 

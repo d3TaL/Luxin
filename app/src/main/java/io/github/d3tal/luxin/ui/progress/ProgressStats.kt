@@ -9,6 +9,7 @@ import io.github.d3tal.luxin.data.MapIconCatalog
 import io.github.d3tal.luxin.data.MarkerPicturePlanner
 import io.github.d3tal.luxin.data.RuLocalizationCatalog
 import io.github.d3tal.luxin.data.db.ProgressOrigins
+import io.github.d3tal.luxin.data.filters.BroadFilterIndex
 
 data class CountPair(
     val collected: Int = 0,
@@ -37,14 +38,16 @@ data class AppProgressSummary(
     val importedCount: Int = 0,
     val importOriginBreakdown: List<Pair<String, Int>> = emptyList(),
     val presetCounts: Map<Long, CountPair> = emptyMap(),
+    val broadFilterCounts: Map<String, CountPair> = emptyMap(),
     val itemCounts: Map<Long, CountPair> = emptyMap(),
     val regions: List<RegionProgressRow> = emptyList(),
     val isReady: Boolean = false
 )
 
 /**
- * Pure-Kotlin single-pass aggregator of marker progress across presets, items and top-level regions.
- * Intended to be called on `Dispatchers.Default`. Hidden markers are excluded from totals.
+ * Pure-Kotlin single-pass aggregator of marker progress across presets, broad marker
+ * filters, items, and top-level regions. Intended to be called on `Dispatchers.Default`.
+ * Hidden markers are excluded from totals.
  */
 object ProgressStatsCalculator {
 
@@ -74,7 +77,8 @@ object ProgressStatsCalculator {
         originCounts: Map<String, Int>,
         manualOverrides: Map<Pair<String, Long>, String>,
         ruCatalog: RuLocalizationCatalog,
-        iconCatalog: MapIconCatalog
+        iconCatalog: MapIconCatalog,
+        broadFilterIndex: BroadFilterIndex = BroadFilterIndex.EMPTY
     ): AppProgressSummary {
         val importBreakdown = originCounts.entries
             .filter { ProgressOrigins.isImport(it.key) && it.value > 0 }
@@ -89,6 +93,7 @@ object ProgressStatsCalculator {
                 importedCount = importedTotal,
                 importOriginBreakdown = importBreakdown,
                 presetCounts = presets.associate { it.id to CountPair() },
+                broadFilterCounts = emptyMap(),
                 itemCounts = emptyMap(),
                 regions = emptyList(),
                 isReady = true
@@ -102,16 +107,45 @@ object ProgressStatsCalculator {
             MarkerPicturePlanner.resolveTopRegionId(areaId, areaById)
         }
 
-        // Inverted index: itemId -> list of preset indices for O(1) lookup per marker
+        // Inverted index: itemId -> list of preset indices (including dynamic filterKeys on presets)
         val itemToPresetIndices = HashMap<Long, MutableList<Int>>()
         presets.forEachIndexed { idx, preset ->
-            for (itemId in preset.itemIds) {
+            val effectiveIds = if (preset.filterKeys.isEmpty()) {
+                preset.itemIds
+            } else {
+                HashSet<Long>(preset.itemIds.size + 16).apply {
+                    addAll(preset.itemIds)
+                    addAll(broadFilterIndex.resolveItemIds(preset.filterKeys))
+                }
+            }
+            for (itemId in effectiveIds) {
                 itemToPresetIndices.getOrPut(itemId) { ArrayList(2) }.add(idx)
             }
         }
         val presetCollected = IntArray(presets.size)
         val presetTotal = IntArray(presets.size)
         val presetStamp = IntArray(presets.size)
+
+        // Inverted index: itemId -> list of broad filter indices for O(1) lookup without double-counting
+        val broadDefs = broadFilterIndex.catalog.filters
+        val filterIndexByKey = HashMap<String, Int>(broadDefs.size * 2)
+        broadDefs.forEachIndexed { idx, def -> filterIndexByKey[def.key] = idx }
+        val itemToBroadIndices = HashMap<Long, IntArray>(broadFilterIndex.filterKeysByItemId.size)
+        for ((itemId, keys) in broadFilterIndex.filterKeysByItemId) {
+            val arr = IntArray(keys.size)
+            var len = 0
+            for (k in keys) {
+                val fIdx = filterIndexByKey[k]
+                if (fIdx != null) arr[len++] = fIdx
+            }
+            if (len > 0) {
+                itemToBroadIndices[itemId] = if (len == arr.size) arr else arr.copyOf(len)
+            }
+        }
+        val broadCollected = IntArray(broadDefs.size)
+        val broadTotal = IntArray(broadDefs.size)
+        val broadStamp = IntArray(broadDefs.size)
+
         var currentStamp = 0
 
         val itemCounters = HashMap<Long, MutableCount>(items.size.coerceAtLeast(64))
@@ -186,6 +220,17 @@ object ProgressStatsCalculator {
                         }
                     }
                 }
+
+                val bArr = itemToBroadIndices[itemId]
+                if (bArr != null) {
+                    for (bIdx in bArr) {
+                        if (broadStamp[bIdx] != stamp) {
+                            broadStamp[bIdx] = stamp
+                            broadTotal[bIdx]++
+                            if (isCollected) broadCollected[bIdx]++
+                        }
+                    }
+                }
             }
 
             currentStamp++
@@ -214,6 +259,11 @@ object ProgressStatsCalculator {
         val presetCountsMap = LinkedHashMap<Long, CountPair>(presets.size)
         presets.forEachIndexed { idx, preset ->
             presetCountsMap[preset.id] = CountPair(presetCollected[idx], presetTotal[idx])
+        }
+
+        val broadCountsMap = LinkedHashMap<String, CountPair>(broadDefs.size)
+        broadDefs.forEachIndexed { idx, def ->
+            broadCountsMap[def.key] = CountPair(broadCollected[idx], broadTotal[idx])
         }
 
         val itemCountsMap = HashMap<Long, CountPair>(itemCounters.size)
@@ -253,6 +303,7 @@ object ProgressStatsCalculator {
             importedCount = importedTotal,
             importOriginBreakdown = importBreakdown,
             presetCounts = presetCountsMap,
+            broadFilterCounts = broadCountsMap,
             itemCounts = itemCountsMap,
             regions = regionRows,
             isReady = true

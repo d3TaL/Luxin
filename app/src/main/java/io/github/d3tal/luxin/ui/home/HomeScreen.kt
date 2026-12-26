@@ -79,6 +79,7 @@ fun HomeScreen(
     isCaptureActive: Boolean,
     liveTracking: LiveTrackingState,
     presets: List<FilterPresetSummary>,
+    activeBroadFilterKeys: Set<String>,
     progress: AppProgressSummary,
     wishSummary: AccountWishSummary,
     onRequestOverlayPermission: () -> Unit,
@@ -277,12 +278,19 @@ fun HomeScreen(
                         )
                     }
                 }
-                val activeCount = presets.count { it.enabled }
+                val activeCount = presets.count { it.enabled } + activeBroadFilterKeys.size
                 if (activeCount == 0) {
                     Text(
-                        text = "Ни один пресет не выбран — на карте будут показаны все метки.",
+                        text = "Ни один фильтр не выбран — на карте будут показаны все метки.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(horizontal = Spacing.xs)
+                    )
+                } else if (activeBroadFilterKeys.isNotEmpty()) {
+                    Text(
+                        text = "Также активно категорий на карте: ${activeBroadFilterKeys.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = Spacing.xs)
                     )
                 }

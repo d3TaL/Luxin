@@ -241,6 +241,42 @@ object LocalizedNameResolver {
         return record.title.ifBlank { "Метка #${record.id}" }
     }
 
+    private val IGNORED_SECONDARY_ZH = setOf(
+        "宝箱相关", "不计数", "坐标", "直接开启", "空宝箱", "概率不存在", "被奇馈覆盖", "璃月区域"
+    )
+
+    /**
+     * Resolves meaningful secondary item labels from [LocalMarkerRecord.extraItemIds]
+     * (for example, showing both a chest rarity and the linked puzzle mechanic in the marker card).
+     * Service/meta Kongying tags like `宝箱相关` or `不计数` are filtered out.
+     */
+    fun resolveMarkerSecondaryLabels(
+        record: LocalMarkerRecord,
+        itemLookup: (Long) -> KongyingItem?,
+        manualOverrides: Map<Pair<String, Long>, String>,
+        ruCatalog: RuLocalizationCatalog,
+        iconCatalog: MapIconCatalog = MapIconCatalog.EMPTY
+    ): List<String> {
+        if (record.extraItemIds.isEmpty()) return emptyList()
+        val primaryName = itemLookup(record.itemId)?.let {
+            resolveItemName(it, manualOverrides, ruCatalog, iconCatalog)
+        }?.trim()?.lowercase()
+        val result = ArrayList<String>(record.extraItemIds.size)
+        val seen = HashSet<String>()
+        if (!primaryName.isNullOrEmpty()) seen.add(primaryName)
+        for (extraId in record.extraItemIds) {
+            val item = itemLookup(extraId) ?: continue
+            val rawZh = item.name.trim()
+            if (rawZh in IGNORED_SECONDARY_ZH || rawZh.startsWith("计入")) continue
+            val localized = resolveItemName(item, manualOverrides, ruCatalog, iconCatalog).trim()
+            val norm = localized.lowercase()
+            if (localized.isNotEmpty() && seen.add(norm)) {
+                result.add(localized)
+            }
+        }
+        return result
+    }
+
     fun resolveAreaName(
         area: KongyingArea,
         manualOverrides: Map<Pair<String, Long>, String>,
